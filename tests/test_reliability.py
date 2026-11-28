@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import requests
 
-from cloudedge import CloudEdgeClient, CloudEdgeError, NetworkError
+from cloudedge import AuthenticationError, CloudEdgeClient, CloudEdgeError, NetworkError
 
 
 @pytest.fixture
@@ -16,6 +16,17 @@ def client(tmp_path):
         "user@example.test", "password", "IT", "+39",
         session_cache_file=str(tmp_path / "session.json"),
     )
+
+
+@pytest.mark.parametrize(("status", "error"), [(401, AuthenticationError), (503, NetworkError)])
+def test_login_http_failure_classification(client, status, error):
+    client._discover_endpoints = Mock()
+    response = requests.Response()
+    response.status_code = status
+    client._session.post = Mock(return_value=response)
+
+    with pytest.raises(error):
+        client.authenticate(force_refresh=True)
 
 
 @pytest.mark.parametrize("data", [
@@ -154,6 +165,29 @@ def _response(data, status=200):
 
 
 SHARED_DEVICE = {"deviceID": 1, "snNum": "sn-1", "deviceName": "Shared"}
+
+
+@pytest.mark.parametrize("second_code", ["1001", "1023"])
+def test_cli_home_list_recovers_once_from_rejected_session(client, capsys, second_code):
+    from cloudedge.cli import CloudEdgeCLI
+
+    cli = CloudEdgeCLI()
+    cli.client = client
+    client.session_data = {"userToken": "expired", "userID": "123"}
+    client._session.request = Mock(side_effect=[
+        _response({"resultCode": "1023"}),
+        _response({"resultCode": second_code, "result": {"homes": [
+            {"homeID": "h", "homeName": "Kitchen"},
+        ]}}),
+    ])
+    client.authenticate = Mock(return_value=True)
+    if second_code == "1001":
+        cli.list_homes()
+        assert "Kitchen" in capsys.readouterr().out
+    else:
+        with pytest.raises(AuthenticationError, match="1023"):
+            cli.list_homes()
+    client.authenticate.assert_called_once_with(force_refresh=True)
 
 
 def _serve_inventory(client, owned_reply, home_devices=(SHARED_DEVICE,), *, home_reply=None):

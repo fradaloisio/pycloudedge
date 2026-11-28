@@ -16,6 +16,7 @@ from typing import Optional
 from dotenv import load_dotenv
 
 from .client import CloudEdgeClient
+from .constants import SESSION_INVALID_RESULT_CODES
 from .exceptions import CloudEdgeError, AuthenticationError, DeviceNotFoundError
 
 
@@ -30,12 +31,22 @@ class CloudEdgeCLI:
         self.client = CloudEdgeClient(username, password, country_code, phone_code, debug=debug)
         return self.client.authenticate()
         
+    def _read_inventory(self, read, **kwargs):
+        """Retry a read once when the server has invalidated the cached login."""
+        try:
+            return read(**kwargs)
+        except AuthenticationError as error:
+            if error.details.get("error_code") not in SESSION_INVALID_RESULT_CODES:
+                raise
+        self.client.authenticate(force_refresh=True)
+        return read(**kwargs)
+
     def list_homes(self):
         """List all homes."""
         if not self.client:
             raise AuthenticationError("Not authenticated")
             
-        homes = self.client.get_homes()
+        homes = self._read_inventory(self.client.get_homes)
         
         if not homes:
             print("No homes found.")
@@ -56,13 +67,13 @@ class CloudEdgeCLI:
             raise AuthenticationError("Not authenticated")
             
         if all_homes:
-            devices = self.client.get_all_devices()
+            devices = self._read_inventory(self.client.get_all_devices)
             print("Getting devices from all homes...")
         elif home_id:
-            devices = self.client.get_devices(home_id=home_id)
+            devices = self._read_inventory(self.client.get_devices, home_id=home_id)
             print(f"Getting devices from home {home_id}...")
         else:
-            devices = self.client.get_devices()
+            devices = self._read_inventory(self.client.get_devices)
             print("Getting devices from default home...")
         
         if not devices:
