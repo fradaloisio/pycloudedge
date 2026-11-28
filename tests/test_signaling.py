@@ -156,6 +156,23 @@ def test_status_push_before_a_reply_is_queued_for_the_next_status_waiter():
     assert online is not None and online["status"] == "online"
 
 
+def test_interleaved_frames_during_stream_startup():
+    sig = connected_client({
+        1: [status_push("online"), server_frame(0xC1, {
+            "result": "OK", "uuid": "registered-client", "token": "token",
+        })],
+        2: [status_push("dormancy"), webrtc_reply({"cmd": "hello", "tag": "abcd"})],
+        3: [server_frame(0xD1, {"result": "OK"}), status_push("offline", OTHER_CAMERA_UUID),
+            status_push("online")],
+    })
+
+    assert sig.register("client")["uuid"] == "registered-client"
+    assert sig.webrtc_hello_full()["tag"] == "abcd"
+    assert sig.query_device_status(DEVICE_UUID)["uuid"] == DEVICE_UUID
+    assert sig.wait_for_status(DEVICE_UUID, "dormancy")["status"] == "dormancy"
+    assert sig.wait_for_status(OTHER_CAMERA_UUID, "offline")["status"] == "offline"
+
+
 @pytest.mark.parametrize(
     "wakes", [True, False], ids=["status-arrives", "deadline-passes"]
 )

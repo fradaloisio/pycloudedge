@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- The `homes` and `list` CLI commands now retry once with a fresh login when the API rejects the cached session with code 1023.
+- An HTTP 401 during login now raises `AuthenticationError`, allowing callers to distinguish rejected credentials from a temporary network failure.
+- During P2P startup, registration, WebRTC hello and camera status requests now wait for the matching reply when other frames arrive first. Signaling timeouts identify the outstanding command.
+
+Requires Python 3.10 or newer.
+
 ## 0.1.13
 
 Fixes fragmented video, MQTT listener lifecycle and authentication recovery after temporary credential-renewal failures. This is the library required by CloudEdge Home Assistant 1.5.0.

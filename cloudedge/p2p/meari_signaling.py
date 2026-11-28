@@ -196,16 +196,25 @@ class MsgSvrClient:
         if frame["cmd"] == CMD_STATUS and isinstance(data, dict):
             self.pending_status.append(data)
 
-    def _recv_cmd(self, expected_cmd, max_frames=16):
+    def _recv_cmd(self, expected_cmd, max_frames=16, *, device_uuid=None):
         """Receive the next frame for ``expected_cmd``.
 
         Status pushes are queued for later consumers; other unrelated
         frames (late connect acks, heartbeat replies) are dropped.
         """
         for _ in range(max_frames):
-            resp = self._recv()
+            try:
+                resp = self._recv()
+            except socket.timeout as exc:
+                raise socket.timeout(
+                    f"Timed out waiting for msgsvr reply to cmd 0x{expected_cmd:02x}"
+                ) from exc
             if resp["cmd"] == expected_cmd:
-                return resp
+                if device_uuid is None:
+                    return resp
+                data = resp["json"]
+                if isinstance(data, dict) and data.get("uuid") in (None, device_uuid):
+                    return resp
             self._queue_status(resp)
         raise RuntimeError(f"No reply for cmd 0x{expected_cmd:02x}")
 
@@ -299,7 +308,7 @@ class MsgSvrClient:
         }, separators=(",", ":"))
 
         self._send(METHOD_DIRECT, CMD_REGISTER, msg)
-        resp = self._recv()
+        resp = self._recv_cmd(CMD_REGISTER)
         data = resp["json"]
 
         if data.get("result") != "OK":
@@ -358,7 +367,7 @@ class MsgSvrClient:
         }, separators=(",", ":"))
 
         self._send(METHOD_DIRECT, CMD_WEBRTC, msg)
-        resp = self._recv()
+        resp = self._recv_cmd(CMD_WEBRTC)
         data = resp["json"]
 
         # Extract webrtcsvr info from outer "from" field
@@ -383,7 +392,7 @@ class MsgSvrClient:
         }, separators=(",", ":"))
 
         self._send(METHOD_DIRECT, CMD_STATUS, msg)
-        resp = self._recv()
+        resp = self._recv_cmd(CMD_STATUS, device_uuid=device_uuid)
         return resp["json"]
 
     def send_wake_connect(self, device_uuid, device_contact, local_ips, local_port):

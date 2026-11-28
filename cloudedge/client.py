@@ -128,7 +128,8 @@ def _raise_if_session_rejected(response_data: Dict[str, Any]) -> None:
     if str(error_code) in SESSION_INVALID_RESULT_CODES:
         error_msg = response_data.get("resultMsg", "Unknown error")
         raise AuthenticationError(
-            f"Session rejected by API (Code: {error_code}): {error_msg}"
+            f"Session rejected by API (Code: {error_code}): {error_msg}",
+            details={"error_code": str(error_code)},
         )
 
 
@@ -1270,6 +1271,11 @@ class CloudEdgeClient:
                 data=login_data,
                 timeout=self._http_timeout(30)
             )
+            if response.status_code == 401:
+                raise AuthenticationError(
+                    "Login authorization rejected (HTTP 401)",
+                    details={"error_code": 401},
+                )
             response.raise_for_status()
             response_data = response.json()
             
