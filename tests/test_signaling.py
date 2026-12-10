@@ -394,9 +394,10 @@ def test_wake_connect_addresses_the_camera_like_the_app():
     }
 
     # msgsvr may not answer before the socket timeout; that is not fatal.
-    assert sig.send_wake_connect(DEVICE_UUID, keepalive, ["192.168.1.2"], 16685) is None
+    assert sig.send_wake_connect(DEVICE_UUID, keepalive, ["192.168.1.2"], 41032) is None
 
     (_, _, _, _, body), = client_frames(sig.sock.sent)
+    assert body["params"]["local"] == {"ip": ["192.168.1.2"], "port": 41032}
     assert body["contact"] == {
         "node": "dev",
         "domain": DEVICE_UUID,
@@ -407,32 +408,73 @@ def test_wake_connect_addresses_the_camera_like_the_app():
     }
 
 
-def test_signaling_wake_failure_still_sends_the_http_wake():
-    class _Api:
-        wake_calls = []
+class _WakeApi:
+    def __init__(self):
+        self.wake_calls = []
 
-        def wake_device(self, serial_number, device_id):
-            self.wake_calls.append(serial_number)
+    def wake_device(self, serial_number, device_id):
+        self.wake_calls.append(serial_number)
 
-        def wait_for_online(self, *args, **kwargs):
-            return True
+    def wait_for_online(self, *args, **kwargs):
+        return True
 
-    class _Sig:
-        def send_wake_connect(self, *args):
-            raise ConnectionResetError("msgsvr reset")
 
-        def wait_for_status(self, *args, **kwargs):
-            return None
+class _WakeSig:
+    def __init__(self, error=None):
+        self.error = error
+        self.wakes = []
 
-        def query_device_status(self, device_uuid):
-            return {"status": "online", "contact": {}, "nat": {}}
+    def send_wake_connect(self, device_uuid, contact, local_ips, port):
+        self.wakes.append((local_ips, port))
+        if self.error:
+            raise self.error
 
-    api = _Api()
-    streamer = P2PStreamer(api, {"serial_number": "ppsl0123456789", "host_key": HOST_KEY})
-    status = streamer._wake_dormant_device(
-        _Sig(), DEVICE_UUID, {"contact": {"keepalive": {"node": "natsvr"}}}
+    def wait_for_status(self, *args, **kwargs):
+        return None
+
+    def query_device_status(self, device_uuid):
+        return {"status": "online", "contact": {}, "nat": {}}
+
+
+def _wake(api, sig):
+    streamer = P2PStreamer(
+        api, {"serial_number": "ppsl0123456789", "host_key": HOST_KEY}
+    )
+    return streamer._wake_dormant_device(
+        sig,
+        DEVICE_UUID,
+        {"contact": {"keepalive": {"node": "natsvr"}}},
+        peer_port=41032,
     )
 
+
+def test_signaling_wake_failure_still_sends_the_http_wake(monkeypatch):
+    api = _WakeApi()
+    sig = _WakeSig(ConnectionResetError("msgsvr reset"))
+    monkeypatch.setenv("CLOUDEDGE_P2P_ADVERTISE_IP", "192.168.1.2")
+
+    status = _wake(api, sig)
+
+    assert sig.wakes == [(["192.168.1.2"], 41032)]
+    assert api.wake_calls == ["ppsl0123456789"]
+    assert status["status"] == "online"
+
+
+def test_unencodable_hostname_still_sends_both_wakes(monkeypatch):
+    def no_route(*args, **kwargs):
+        raise OSError("network is unreachable")
+
+    api = _WakeApi()
+    sig = _WakeSig()
+    monkeypatch.delenv("CLOUDEDGE_P2P_ADVERTISE_IP", raising=False)
+    # getaddrinfo() cannot IDNA-encode a label over 63 characters.
+    monkeypatch.setattr(p2p_streamer.socket, "gethostname", lambda: "h" * 64)
+    monkeypatch.setattr(p2p_streamer.socket, "socket", no_route)
+
+    status = _wake(api, sig)
+
+    # Without an address the bound port is useless to the camera.
+    assert sig.wakes == [([], 0)]
     assert api.wake_calls == ["ppsl0123456789"]
     assert status["status"] == "online"
 

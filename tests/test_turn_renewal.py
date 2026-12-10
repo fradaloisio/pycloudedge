@@ -82,16 +82,21 @@ class FakeTurnSocket:
     def __init__(self, server):
         self._server = server
         self.timeout = 5.0
+        self.port = 41000 + len(server.sockets)
+        self.bound = False
         self.closed = False
 
     def bind(self, address):
-        return None
+        self.bound = True
 
     def getsockname(self):
-        return ("0.0.0.0", 41000 + len(self._server.sockets))
+        return ("0.0.0.0", self.port if self.bound else 0)
 
     def settimeout(self, timeout):
         self.timeout = timeout
+
+    def gettimeout(self):
+        return self.timeout
 
     def setblocking(self, flag):
         return None
@@ -146,7 +151,7 @@ class ScriptedTurnServer:
     def socket_factory(self, *args):
         sock = FakeTurnSocket(self)
         self.sockets.append(sock)
-        if self.control is None:
+        if self.control is None or self.control.closed:
             self.control = sock
         return sock
 
@@ -902,4 +907,154 @@ def test_do_stream_closes_sockets_when_stream_loop_completes(
     )
 
     assert streamer._do_stream(_LifecycleSig()) == (2, 200)
+    assert all(sock.closed for sock in server.sockets)
+
+
+class _DormantCamera(_LifecycleSig):
+    def __init__(self, server):
+        self.server = server
+        self.advertised_port = None
+        self.advertised_ips = None
+        self.wake_socket = None
+
+    def query_device_status(self, device_uuid):
+        return {"status": "dormancy", "contact": {"keepalive": {"node": "natsvr"}}}
+
+    def send_wake_connect(self, device_uuid, contact, local_ips, port):
+        self.advertised_port = port
+        self.advertised_ips = local_ips
+        for sock in self.server.sockets:
+            if sock.bound and not sock.closed and sock.port == port:
+                self.wake_socket = sock
+                self.server.control = None  # The next socket is the TURN control path.
+                break
+
+    def wait_for_status(self, device_uuid, status, timeout):
+        return {"status": "online"}
+
+
+def test_dormant_wake_advertises_the_media_socket_and_survives_early_lan_traffic(
+    turn_env, monkeypatch
+):
+    camera = _DormantCamera(turn_env.server)
+    # More datagrams than the 20 reads the old discovery loop allowed: a camera
+    # sent 25 to the advertised port after a long sleep.
+    early_packets = [(b"camera", ("192.168.1.30", 40000))] * 25
+    recvfrom, sendto = FakeTurnSocket.recvfrom, FakeTurnSocket.sendto
+
+    def recv_wake_packets(sock, size):
+        if sock is not camera.wake_socket:
+            return recvfrom(sock, size)
+        if not early_packets:
+            raise socket.timeout()
+        return early_packets.pop(0)
+
+    def send_binding(sock, packet, addr):
+        if sock is not camera.wake_socket:
+            return sendto(sock, packet, addr)
+        mapped = struct.pack(
+            ">HHBBH4s", 1, 8, 0, 1, 45678, socket.inet_aton("203.0.113.1")
+        )
+        response = struct.pack(">HHI", 0x0101, len(mapped), 0x2112A442)
+        early_packets.append((response + packet[8:20] + mapped, addr))
+
+    def check_media_socket(self, sig, turn, *args):
+        assert camera.wake_socket is not None, (
+            "the advertised port must be bound during wake"
+        )
+        assert turn.peer_local_port == camera.advertised_port
+        assert turn.local_port != camera.advertised_port
+        assert (turn.peer_mapped_ip, turn.peer_mapped_port) == ("203.0.113.1", 45678)
+        return (1, 100)
+
+    monkeypatch.setattr(FakeTurnSocket, "recvfrom", recv_wake_packets)
+    monkeypatch.setattr(FakeTurnSocket, "sendto", send_binding)
+    monkeypatch.setattr(
+        p2p_streamer.socket,
+        "getaddrinfo",
+        lambda *args: [
+            (None, None, None, None, ("192.168.1.2", 0)),
+            (None, None, None, None, ("169.254.10.2", 0)),
+        ],
+    )
+    monkeypatch.delenv("CLOUDEDGE_P2P_ADVERTISE_IP", raising=False)
+    monkeypatch.setattr(P2PStreamer, "_stream_with_turn", check_media_socket)
+
+    assert _make_streamer()._do_stream(camera) == (1, 100)
+
+    assert camera.advertised_ips == ["192.168.1.2"]
+    assert camera.wake_socket.closed
+
+
+def test_peer_stun_binding_times_out_during_ongoing_camera_traffic(
+    turn_env, monkeypatch
+):
+    clock = turn_env.clock
+    turn = _connected_turn(clock)
+    try:
+        peer = turn.peer_sock
+        previous_timeout = peer.gettimeout()
+
+        def recv_camera_packet(size):
+            # One datagram every two seconds, with a silent STUN server.
+            if peer.gettimeout() < 2.0:
+                clock.advance(peer.gettimeout())
+                raise socket.timeout()
+            clock.advance(2.0)
+            return b"camera", ("192.168.1.30", 40000)
+
+        monkeypatch.setattr(peer, "recvfrom", recv_camera_packet)
+        start = clock()
+        assert not turn.peer_stun_binding()
+        assert clock() - start == 5.0
+        assert peer.gettimeout() == previous_timeout
+    finally:
+        turn.close()
+
+
+def test_dormant_wake_socket_closes_if_turn_credentials_fail(turn_env, monkeypatch):
+    class Camera(_DormantCamera):
+        def request_coturn(self, device_uuid):
+            raise OSError("signaling closed before TURN credentials")
+
+    monkeypatch.setenv("CLOUDEDGE_P2P_ADVERTISE_IP", "192.168.1.2")
+    camera = Camera(turn_env.server)
+
+    with pytest.raises(OSError, match="signaling closed before TURN credentials"):
+        _make_streamer()._do_stream(camera)
+
+    assert camera.wake_socket is not None
+    assert camera.wake_socket.closed
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["early-bind-fails", "remote"])
+def test_dormant_camera_can_use_turn_without_an_advertised_lan_endpoint(
+    turn_env, monkeypatch, remote
+):
+    server = turn_env.server
+    camera = _DormantCamera(server)
+    http_wakes = []
+
+    def bind(sock, address):
+        if not remote and len(server.sockets) == 1:
+            raise OSError("early UDP bind failed")
+        sock.bound = True
+
+    def use_relay(self, sig, turn, *args):
+        assert (turn.relay_ip, turn.relay_port) == ("198.51.100.99", 37000)
+        return (1, 100)
+
+    monkeypatch.setattr(FakeTurnSocket, "bind", bind)
+    monkeypatch.setattr(
+        _LifecycleApi,
+        "wake_device",
+        lambda self, serial_number, device_id: http_wakes.append(serial_number),
+        raising=False,
+    )
+    monkeypatch.setattr(P2PStreamer, "_stream_with_turn", use_relay)
+    streamer = P2PStreamer(_LifecycleApi(), {"serial_number": "ppsl123"}, remote=remote)
+
+    assert streamer._do_stream(camera) == (1, 100)
+    assert http_wakes == ["ppsl123"]
+    assert (camera.advertised_ips, camera.advertised_port) == ([], 0)
     assert all(sock.closed for sock in server.sockets)

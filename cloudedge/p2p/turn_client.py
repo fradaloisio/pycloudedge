@@ -89,6 +89,7 @@ _MAX_PENDING_RELAY_BYTES = 4 * 1024 * 1024
 # Bounds the preserved datagrams by count too: empty datagrams never reach
 # the byte cap.
 _MAX_PENDING_RELAY_DATAGRAMS = 4096
+_PEER_STUN_TIMEOUT = 5.0
 
 
 class TurnError(RuntimeError):
@@ -250,6 +251,22 @@ def _parse_stun(data):
     return {"type": msg_type, "txn_id": txn_id, "attrs": attrs}
 
 
+def _open_udp_socket() -> socket.socket:
+    """Bind a UDP socket before its port can be advertised."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.settimeout(5.0)
+        sock.bind(("", 0))
+    except OSError:
+        sock.close()
+        raise
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+    except OSError:
+        pass
+    return sock
+
+
 class TurnClient:
     """Minimal TURN relay client."""
 
@@ -303,28 +320,18 @@ class TurnClient:
             f"{self.username}:{self.realm}:{self.password}".encode()
         ).digest()
 
-    def connect(self):
-        """Create separate TURN-control and peer-media UDP sockets."""
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.settimeout(5.0)
-        self.sock.bind(("", 0))
+    def connect(self, *, peer_sock: socket.socket | None = None):
+        """Open the TURN socket, taking ownership of any pre-bound media socket."""
+        self.peer_sock = peer_sock
+        self.sock = _open_udp_socket()
         self.local_port = self.sock.getsockname()[1]
 
         # The Android SDK never multiplexes TURN allocation and ICE/KCP on the
         # same local socket.  The second socket supplies the host/srflx SDP
         # candidates and remains the direct media path for the whole session.
-        self.peer_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.peer_sock.settimeout(5.0)
-        self.peer_sock.bind(("", 0))
+        if self.peer_sock is None:
+            self.peer_sock = _open_udp_socket()
         self.peer_local_port = self.peer_sock.getsockname()[1]
-        # Increase receive buffer to handle video data bursts (4MB)
-        try:
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
-            self.peer_sock.setsockopt(
-                socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024
-            )
-        except Exception:
-            pass
 
     def _send(self, data):
         self.sock.sendto(data, (self.server_ip, self.server_port))
@@ -485,32 +492,54 @@ class TurnClient:
         """Discover the public mapping of the dedicated ICE/media socket."""
         txn_id = os.urandom(12)
         request, _ = _build_stun(BINDING_REQUEST, b"", txn_id)
-        self.peer_sock.sendto(request, (self.server_ip, self.server_port))
+        server = (self.server_ip, self.server_port)
+        self.peer_sock.sendto(request, server)
 
-        for _attempt in range(20):
-            try:
+        deadline = self._clock() + _PEER_STUN_TIMEOUT
+        previous_timeout = self.peer_sock.gettimeout()
+        skipped = 0
+        first_source = None
+        try:
+            while (remaining := deadline - self._clock()) > 0:
+                self.peer_sock.settimeout(remaining)
                 raw, addr = self.peer_sock.recvfrom(65536)
-            except socket.timeout:
+                if addr != server:
+                    # A camera woken with this port can send here before the
+                    # STUN response. No SDP offer is out yet: none of it is media.
+                    skipped += 1
+                    first_source = first_source or addr
+                    continue
+                response = _parse_stun(raw)
+                if (
+                    response
+                    and response["type"] == BINDING_RESPONSE
+                    and response["txn_id"] == txn_id
+                ):
+                    break
+            else:
                 return False
-            if addr[0] != self.server_ip:
-                continue
-            response = _parse_stun(raw)
-            if (
-                not response
-                or response["type"] != BINDING_RESPONSE
-                or response["txn_id"] != txn_id
-            ):
-                continue
-            if ATTR_XOR_MAPPED_ADDRESS in response["attrs"]:
-                self.peer_mapped_ip, self.peer_mapped_port = _decode_xor_address(
-                    response["attrs"][ATTR_XOR_MAPPED_ADDRESS]
+        except socket.timeout:
+            return False
+        finally:
+            self.peer_sock.settimeout(previous_timeout)
+            if skipped:
+                _LOGGER.debug(
+                    "Skipped %d datagrams on the media socket during STUN "
+                    "discovery (first from %s:%s)",
+                    skipped,
+                    first_source[0],
+                    first_source[1],
                 )
-            elif ATTR_MAPPED_ADDRESS in response["attrs"]:
-                data = response["attrs"][ATTR_MAPPED_ADDRESS]
-                self.peer_mapped_port = struct.unpack(">H", data[2:4])[0]
-                self.peer_mapped_ip = socket.inet_ntoa(data[4:8])
-            return bool(self.peer_mapped_ip and self.peer_mapped_port)
-        return False
+
+        if ATTR_XOR_MAPPED_ADDRESS in response["attrs"]:
+            self.peer_mapped_ip, self.peer_mapped_port = _decode_xor_address(
+                response["attrs"][ATTR_XOR_MAPPED_ADDRESS]
+            )
+        elif ATTR_MAPPED_ADDRESS in response["attrs"]:
+            data = response["attrs"][ATTR_MAPPED_ADDRESS]
+            self.peer_mapped_port = struct.unpack(">H", data[2:4])[0]
+            self.peer_mapped_ip = socket.inet_ntoa(data[4:8])
+        return bool(self.peer_mapped_ip and self.peer_mapped_port)
 
     def allocate(self):
         """TURN Allocate - get a relay address.

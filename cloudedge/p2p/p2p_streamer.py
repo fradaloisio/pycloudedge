@@ -33,6 +33,7 @@ from .turn_client import (
     TurnRenewalRefusedError,
     _build_xts_ice_binding_request,
     _check_integrity,
+    _open_udp_socket,
     _parse_stun,
     _build_stun,
     _decode_xor_address,
@@ -368,18 +369,20 @@ def _get_local_ips() -> list[str]:
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
-            if ip not in ips and not ip.startswith("127."):
+            if ip not in ips and not ip.startswith(("127.", "169.254.")):
                 ips.append(ip)
-    except Exception:
+    except (OSError, UnicodeError):
+        # The hostname may not resolve, or may not encode as IDNA.
         pass
     if not ips:
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ips.append(s.getsockname()[0])
-            s.close()
-        except Exception:
-            ips.append("0.0.0.0")
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("8.8.8.8", 80))
+                ip = probe.getsockname()[0]
+                if not ip.startswith(("127.", "169.254.")):
+                    ips.append(ip)
+        except OSError:
+            pass
     return ips
 
 
@@ -1016,12 +1019,20 @@ class P2PStreamer:
         sig: MsgSvrClient,
         device_uuid: str,
         status: dict[str, Any],
+        *,
+        peer_port: int = 0,
     ) -> dict[str, Any] | None:
         keepalive = status.get("contact", {}).get("keepalive", {})
         if keepalive:
-            local_ips = _get_local_ips()
+            # Advertise a LAN endpoint only with both a bound port and an address.
+            local_ips = _get_local_ips() if peer_port else []
+            local_port = peer_port if local_ips else 0
+            if local_ips:
+                _LOGGER.debug(
+                    "Signaling wake advertises %s on UDP port %d", local_ips, local_port
+                )
             try:
-                sig.send_wake_connect(device_uuid, keepalive, local_ips, 16685)
+                sig.send_wake_connect(device_uuid, keepalive, local_ips, local_port)
             except OSError as exc:
                 # Never let the signaling wake block the HTTP wake below.
                 _LOGGER.debug("Signaling wake failed for %s: %s", self._sn_num, exc)
@@ -1083,40 +1094,48 @@ class P2PStreamer:
             sig.query_device_status(device_uuid),
         )
         dev_status = status.get("status", "unknown")
-        dev_contact = status.get("contact", {})
         dev_nat = status.get("nat", {})
 
-        # Wake if dormant
-        if dev_status == "dormancy":
-            _LOGGER.info("Camera dormant, waking...")
-            online_status = self._wake_dormant_device(sig, device_uuid, status)
-            if online_status:
-                dev_status = "online"
-                dev_contact = online_status.get("contact", dev_contact)
-                dev_nat = online_status.get("nat", dev_nat)
-            else:
-                _LOGGER.warning("Camera did not come online")
-                return (0, 0)
-
-        if dev_status != "online":
+        if dev_status not in ("online", "dormancy"):
             _LOGGER.warning("Camera not online (status=%s)", dev_status)
             return (0, 0)
 
-        # Request TURN credentials
-        coturn = sig.request_coturn(device_uuid)
-        coturn_ip = coturn.get("coturn_ip", "")
-        coturn_port = coturn.get("coturn_port", 9100)
-        coturn_user = coturn.get("username", "")
-        coturn_pwd = coturn.get("pwd", "")
-
-        # Allocate TURN relay.  The try/finally starts at the first acquired
-        # resource (turn.connect() opens both UDP sockets) so a failure in
-        # allocate(), peer_stun_binding() or the streaming loop itself can
-        # never leak the sockets to the garbage collector.
-        turn = TurnClient(coturn_ip, coturn_port, coturn_user, coturn_pwd)
+        peer_sock = None
+        turn = None
         self._active_vvp_session = None
         try:
-            turn.connect()
+            if dev_status == "dormancy":
+                _LOGGER.info("Camera dormant, waking...")
+                peer_port = 0
+                if not remote and status.get("contact", {}).get("keepalive"):
+                    # The camera can contact us before TURN and SDP setup.
+                    try:
+                        peer_sock = _open_udp_socket()
+                    except OSError as exc:
+                        _LOGGER.debug(
+                            "Could not bind media socket before wake: %s", exc
+                        )
+                    else:
+                        peer_port = peer_sock.getsockname()[1]
+                online_status = self._wake_dormant_device(
+                    sig, device_uuid, status, peer_port=peer_port
+                )
+                if not online_status:
+                    _LOGGER.warning("Camera did not come online")
+                    return (0, 0)
+                dev_nat = online_status.get("nat", dev_nat)
+
+            coturn = sig.request_coturn(device_uuid)
+            coturn_ip = coturn.get("coturn_ip", "")
+            coturn_port = coturn.get("coturn_port", 9100)
+            coturn_user = coturn.get("username", "")
+            coturn_pwd = coturn.get("pwd", "")
+            turn = TurnClient(coturn_ip, coturn_port, coturn_user, coturn_pwd)
+            if peer_sock is None:
+                turn.connect()
+            else:
+                # connect() owns the handed-off socket even if TURN setup fails.
+                turn.connect(peer_sock=peer_sock)
             if not turn.allocate():
                 _LOGGER.error("TURN allocation failed")
                 return (0, 0)
@@ -1138,9 +1157,14 @@ class P2PStreamer:
                 keepalive,
             )
         finally:
-            self._send_active_vvp_command(VVP_CMD_STOP)
-            self._active_vvp_session = None
-            turn.close()
+            try:
+                self._send_active_vvp_command(VVP_CMD_STOP)
+            finally:
+                self._active_vvp_session = None
+                if turn is not None:
+                    turn.close()
+                elif peer_sock is not None:
+                    peer_sock.close()
 
     def _stream_with_turn(
         self,
