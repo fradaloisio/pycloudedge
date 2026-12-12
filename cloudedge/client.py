@@ -114,6 +114,7 @@ _APP_STREAMING_METADATA_FIELDS = {
     "share_access_sign": "shareAccessSign",
     "as_friend": "asFriend",
     "device_region": "region",
+    "factory": "factory",
 }
 
 
@@ -2133,6 +2134,21 @@ class CloudEdgeClient:
         except json.JSONDecodeError:
             raise CloudEdgeError("Failed to parse device status response")
 
+    def _signed_bell_wake_body(self, device_id: Union[int, str]) -> Dict[str, str]:
+        """Sign the app wake form with the session token, keeping it out of the body."""
+        ts = str(int(time.time() * 1000))
+        params = {
+            "appVer": APP_VERSION, "appVerCode": APP_VERSION_CODE,
+            "lngType": DEFAULT_LANGUAGE, "phoneType": PHONE_TYPE, "sourceApp": SOURCE_APP,
+            "countryCode": self.country_code, "phoneCode": self.phone_code,
+            "userID": str(self.session_data["userID"]), "deviceID": str(device_id),
+            "signatureMethod": "HMAC-SHA1", "signatureVersion": "1.0",
+            "signatureNonce": ts, "t": ts, "timestamp": self._generate_timestamp(),
+        }
+        content = "&".join(f"{key}={value}" for key, value in params.items())
+        params["signature"] = self._generate_api_signature(content, self.session_data["userToken"])
+        return params
+
     @_serialized
     def wake_device(
         self,
@@ -2196,12 +2212,17 @@ class CloudEdgeClient:
         # Method 2 — /v1/app/bell/remote/wake (requires device_id)
         if device_id is not None:
             try:
-                device_body = self._generate_device_body({'deviceID': str(device_id)})
                 headers = {
                     "Accept": "*/*",
                     "Content-Type": "application/x-www-form-urlencoded",
                     "User-Agent": DEFAULT_HEADERS['User-Agent'],
                 }
+                if ca_key := self.session_data.get("caKey"):
+                    device_body = self._signed_bell_wake_body(device_id)
+                    headers.update(self._generate_xca_headers(user_token=ca_key))
+                else:
+                    # Older cached sessions lack the app signing key.
+                    device_body = self._generate_device_body({'deviceID': str(device_id)})
                 response = self._make_request(
                     'POST',
                     f"{self.BASE_URL}/v1/app/bell/remote/wake",

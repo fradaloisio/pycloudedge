@@ -25,6 +25,19 @@ def _raw_device(caps, version=80):
     }
 
 
+def test_preserves_streaming_metadata_alongside_device_region():
+    metadata = _extract_app_streaming_metadata({
+        "deviceUUID": "uuid", "p2pInit": "init", "deviceP2P": "ppcs",
+        "relayLicenseID": "relay", "hostKey1": "key", "shareAccessSign": "sign",
+        "asFriend": 1, "factory": 9, "region": "Europe/Rome",
+    })
+    assert metadata.items() >= {
+        "device_uuid": "uuid", "p2p_init": "init", "device_p2p": "ppcs",
+        "relay_license_id": "relay", "host_key1": "key", "share_access_sign": "sign",
+        "as_friend": 1, "factory": 9, "device_region": "Europe/Rome",
+    }.items()
+
+
 def test_extracts_nested_android_stream_capabilities():
     raw = _raw_device(
         {

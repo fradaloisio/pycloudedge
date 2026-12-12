@@ -1,5 +1,7 @@
 """OpenAPI credential migration and application-level error regressions."""
 import base64
+import hashlib
+import hmac
 import json
 import time
 from unittest.mock import Mock
@@ -82,6 +84,39 @@ def test_config_errors_are_not_reported_as_configuration(client, payload):
     client._make_request = Mock(return_value=response(payload))
     with pytest.raises(ConfigurationError):
         client.get_device_config('123456789')
+
+
+def test_bell_wake_signs_app_form_after_openapi_wake(client):
+    client.session_data["caKey"] = "app-key"
+    client._device_tokens["0000000123456789"] = {"token": "device-token", "t": "123"}
+    client._make_request = Mock(side_effect=[response({}), response({"resultCode": "1001"})])
+    assert client.wake_device("123456789", 42) is True
+    wake, bell = client._make_request.call_args_list
+    assert wake.args[1].endswith("/openapi/device/awaken")
+    assert bell.args == ("POST", "https://api.example.test/v1/app/bell/remote/wake")
+    body = bell.kwargs["data"].copy()
+    signature = body.pop("signature")
+    assert "userToken" not in body
+    assert body["deviceID"] == "42"
+    assert body["countryCode"] == "IT" and body["phoneCode"] == "+39"
+    assert body["signatureMethod"] == "HMAC-SHA1" and body["signatureVersion"] == "1.0"
+    assert body["signatureNonce"] == body["t"]
+    content = "&".join(f"{k}={body[k]}" for k in sorted(body))
+    expected = hmac.new(b"token", content.encode(), hashlib.sha1).digest()
+    assert signature == base64.b64encode(expected).decode()
+    headers = bell.kwargs["headers"]
+    assert headers["X-Ca-Key"] == "app-key"
+    assert headers["X-Ca-Sign"] and headers["X-Ca-Nonce"] and headers["X-Ca-Timestamp"]
+
+
+def test_bell_wake_with_legacy_session(client):
+    client.session_data.pop("iotPlatformKeys")
+    client._make_request = Mock(return_value=response({"resultCode": "1001"}))
+    assert client.wake_device("123456789", 42) is True
+    request = client._make_request.call_args
+    assert request.kwargs["data"]["deviceID"] == "42"
+    assert request.kwargs["data"]["userToken"] == "token"
+    assert "X-Ca-Key" not in request.kwargs["headers"]
 
 
 def test_rejected_wake_is_not_success(client):
