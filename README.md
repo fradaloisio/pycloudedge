@@ -67,13 +67,19 @@ Camera model, factory, country and phone prefix do not select an app.
 Omitting the keyword-only `app_profile` argument to `CloudEdgeClient`, or
 passing `None`, uses the standard CloudEdge profile.
 
-| AppProfile field | CloudEdge default | Used for |
+For Cococam, pass `app_profile=COCOCAM_PROFILE` when constructing
+`CloudEdgeClient`. Both presets are immutable, so accounts from both
+applications can run in the same process. The Cococam settings come from
+[PR #6](https://github.com/fradaloisio/pycloudedge/pull/6).
+
+| AppProfile field | CLOUDEDGE_PROFILE | COCOCAM_PROFILE |
 |---|---|---|
-| `source_app` | `8` | Regional discovery, login, account requests and wake |
-| `partner_id` | `8` | Regional discovery and MQTT/OpenAPI platform configuration |
-| `p2p_brand` | `77` | Live stream registration |
-| `app_version` | `6.2.8` | App API requests |
-| `app_version_code` | `643` | App API requests |
+| `source_app` | `8` | `82` |
+| `partner_id` | `8` | `82` |
+| `p2p_brand` | `77` | `82` |
+| `app_version` | `6.2.8` | `6.1.1` |
+| `app_version_code` | `643` | `611` |
+| `p2p_app_version` | `5.9.2a16` | `6.1.1a8.0.0` |
 
 For another application, pass an `AppProfile` with its verified IDs as strings.
 Use a distinct cache path per account and profile. A profile change invalidates

@@ -72,16 +72,27 @@ class AppProfile:
     p2p_brand: str = "77"
     app_version: str = APP_VERSION
     app_version_code: str = APP_VERSION_CODE
+    p2p_app_version: str = "5.9.2a16"
 
     def __post_init__(self):
         # Some requests interpolate these values directly into a signed query.
         for key, value in asdict(self).items():
-            pattern = r"[a-zA-Z0-9._-]{1,32}" if key == "app_version" else r"[0-9]{1,10}"
+            pattern = r"[a-zA-Z0-9._-]{1,32}" if key in ("app_version", "p2p_app_version") else r"[0-9]{1,10}"
             if not isinstance(value, str) or not re.fullmatch(pattern, value):
                 raise ValueError(f"Invalid application profile field {key}")
 
 
-_DEFAULT_PROFILE = AppProfile()
+CLOUDEDGE_PROFILE = AppProfile()
+# Values verified by the contributor in fradaloisio/pycloudedge#6. The
+# presence server advertises a different version string from the REST API.
+COCOCAM_PROFILE = AppProfile(
+    source_app="82",
+    partner_id="82",
+    p2p_brand="82",
+    app_version="6.1.1",
+    app_version_code="611",
+    p2p_app_version="6.1.1a8.0.0",
+)
 
 # Device online status values returned by get_device_online_status()
 DEVICE_STATUS_ONLINE = "online"
@@ -294,7 +305,7 @@ class CloudEdgeClient:
 
         if app_profile is not None and not isinstance(app_profile, AppProfile):
             raise TypeError("app_profile must be an AppProfile or None")
-        self.app_profile = _DEFAULT_PROFILE if app_profile is None else app_profile
+        self.app_profile = CLOUDEDGE_PROFILE if app_profile is None else app_profile
         self.username = username
         self.password = password
         self.country_code = normalized_country_code
@@ -1003,8 +1014,12 @@ class CloudEdgeClient:
         }
 
         # Retain version-2 caches from existing CloudEdge installations.
-        if self.app_profile != _DEFAULT_PROFILE:
-            identity["app_profile"] = asdict(self.app_profile)
+        if self.app_profile != CLOUDEDGE_PROFILE:
+            settings = asdict(self.app_profile)
+            # Older manual profiles used the default signaling version.
+            if self.app_profile.p2p_app_version == CLOUDEDGE_PROFILE.p2p_app_version:
+                settings.pop("p2p_app_version")
+            identity["app_profile"] = settings
         return identity
 
     def _load_session_cache(self) -> Optional[Dict]:

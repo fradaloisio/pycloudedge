@@ -4,14 +4,14 @@ from unittest.mock import patch
 
 import pytest
 
-from cloudedge import AppProfile, CloudEdgeClient
+from cloudedge import AppProfile, CLOUDEDGE_PROFILE, COCOCAM_PROFILE, CloudEdgeClient
 
 
-def test_profile_scopes_discovery_login_inventory_and_cache(tmp_path):
+@pytest.mark.parametrize("profile", [AppProfile("82", "83", "84", "6.1.1", "611"), COCOCAM_PROFILE])
+def test_profile_scopes_discovery_login_inventory_and_cache(tmp_path, profile):
     opts = {"session_cache_file": str(tmp_path / "session")}
     user = ("user@example.test", "password", "BR", "+55")
     default = CloudEdgeClient(*user, **opts)
-    profile = AppProfile("82", "83", "84", "6.1.1", "611")
     custom = CloudEdgeClient(*user, **opts, app_profile=profile)
     default._save_session_cache({"loginTime": time.time(), "userID": "u", "userToken": "t"})
     assert default._load_session_cache()
@@ -31,7 +31,7 @@ def test_profile_scopes_discovery_login_inventory_and_cache(tmp_path):
         }
         assert custom.authenticate()
     redirect = discover.call_args.kwargs["params"]
-    assert redirect["partnerId"] == "83"
+    assert redirect["partnerId"] == profile.partner_id
     assert redirect["countryCode"] == "BR" and redirect["phoneCode"] == "55"
     for body in (redirect, login.call_args.kwargs["data"], custom._generate_device_body()):
         assert body["sourceApp"] == "82"
@@ -49,7 +49,7 @@ def test_profile_scopes_discovery_login_inventory_and_cache(tmp_path):
 
 @pytest.mark.parametrize("kwargs", [
     {"source_app": "8&other=1"}, {"app_version": "1?x"}, {"partner_id": ""},
-    {"p2p_brand": "NaN"}, {"app_version_code": 123},
+    {"p2p_app_version": "6&other=1"}, {"p2p_brand": "NaN"}, {"app_version_code": 123},
 ])
 def test_invalid_profile_fields_are_rejected(kwargs):
     with pytest.raises(ValueError):
@@ -66,7 +66,7 @@ def test_explicit_none_preserves_cloudedge_defaults(tmp_path):
         CloudEdgeClient(*user, **opts, app_profile="8")
 
 
-@pytest.mark.parametrize("partner", ["8", "83"])
+@pytest.mark.parametrize("partner", ["8", "82", "83"])
 def test_platform_config_uses_account_partner_for_mqtt_and_openapi(tmp_path, partner):
     import base64
     import json
@@ -75,7 +75,7 @@ def test_platform_config_uses_account_partner_for_mqtt_and_openapi(tmp_path, par
 
     client = CloudEdgeClient(
         "user@example.test", "password", "BR", "+55",
-        app_profile=AppProfile(partner_id=partner),
+        app_profile=COCOCAM_PROFILE if partner == "82" else AppProfile(partner_id=partner),
         session_cache_file=str(tmp_path / "session"),
     )
     client.BASE_URL = "https://api.example.test"
@@ -96,3 +96,8 @@ def test_platform_config_uses_account_partner_for_mqtt_and_openapi(tmp_path, par
     assert client.session_data["iotPlatformKeys"] == expected
     assert client.session_data["mqtt"]["mqtt_access_id"] == expected["accessid"]
     assert client.session_data["mqtt"]["mqtt_access_key"] == expected["accesskey"]
+
+
+def test_application_presets_are_independent_and_match_their_protocols():
+    assert COCOCAM_PROFILE == AppProfile("82", "82", "82", "6.1.1", "611", "6.1.1a8.0.0")
+    assert CLOUDEDGE_PROFILE == AppProfile("8", "8", "77", "6.2.8", "643", "5.9.2a16")

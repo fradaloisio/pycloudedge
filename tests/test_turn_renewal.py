@@ -1113,18 +1113,28 @@ def test_registration_timeout_never_falls_back_to_cloud():
     streamer._api.get_device_online_status.assert_not_called()
 
 
-def test_p2p_registration_uses_this_accounts_brand(turn_env, monkeypatch):
+@pytest.mark.parametrize("app,brand,version", [
+    ("custom", "84", "5.9.2a16"),
+    ("cloudedge", "77", "5.9.2a16"),
+    ("cococam", "82", "6.1.1a8.0.0"),
+])
+def test_p2p_registration_uses_this_accounts_brand(turn_env, monkeypatch, app, brand, version):
     from unittest.mock import Mock
-    from cloudedge import AppProfile
+    from cloudedge import AppProfile, CLOUDEDGE_PROFILE, COCOCAM_PROFILE
 
     streamer = _make_streamer()
-    streamer._api.app_profile = AppProfile(p2p_brand="84")
+    streamer._api.app_profile = {
+        "custom": AppProfile(p2p_brand="84"),
+        "cloudedge": CLOUDEDGE_PROFILE,
+        "cococam": COCOCAM_PROFILE,
+    }[app]
     streamer._running = True
     sig = _LifecycleSig()
     sig.register = Mock(return_value={})
     monkeypatch.setattr(streamer, "_stream_with_turn", Mock(return_value=(2, 200)))
     assert streamer._do_stream(sig) == (2, 200)
-    assert sig.register.call_args.kwargs["brand"] == "84"
+    assert sig.register.call_args.kwargs["brand"] == brand
+    assert sig.register.call_args.kwargs["app_ver"] == version
 
 
 def test_stop_during_c7_fallback_never_wakes_device(turn_env):

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the Cococam account preset from [PR #6](https://github.com/fradaloisio/pycloudedge/pull/6) including its P2P registration version.
 - Support per-account Meari app settings for login, platform configuration,
   wake and P2P registration. Existing CloudEdge sessions keep their defaults.
 - Use the bound LAN media port during signaling wake and sign the REST wake.

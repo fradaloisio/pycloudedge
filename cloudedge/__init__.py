@@ -11,6 +11,8 @@ Date: September 16, 2025
 
 from .client import (
     AppProfile,
+    CLOUDEDGE_PROFILE,
+    COCOCAM_PROFILE,
     CloudEdgeClient,
     DEVICE_STATUS_ONLINE,
     DEVICE_STATUS_DORMANCY,
@@ -39,6 +41,8 @@ __author__ = "Francesco D'Aloisio"
 
 __all__ = [
     'AppProfile',
+    'CLOUDEDGE_PROFILE',
+    'COCOCAM_PROFILE',
     'CloudEdgeClient',
     'DEVICE_STATUS_ONLINE',
     'DEVICE_STATUS_DORMANCY',

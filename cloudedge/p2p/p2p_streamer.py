@@ -45,7 +45,7 @@ from .turn_client import (
     ATTR_XOR_PEER_ADDRESS,
 )
 from .kcp_tunnel import KcpTunnel, parse_kcp_segments, parse_iva_frame
-from ..client import CloudEdgeClient
+from ..client import CLOUDEDGE_PROFILE, CloudEdgeClient
 from ..exceptions import AuthenticationError
 from ..stream_profiles import select_default_live_stream_id
 
@@ -1080,10 +1080,11 @@ class P2PStreamer:
 
         # Register
         client_id_val = api.session_data.get("userID", "")
-        profile = getattr(api, "app_profile", None)
+        profile = getattr(api, "app_profile", None) or CLOUDEDGE_PROFILE
         reg = sig.register(
             client_id=client_id_val,
-            brand=profile.p2p_brand if profile is not None else "77",
+            brand=profile.p2p_brand,
+            app_ver=profile.p2p_app_version,
             country=api.country_code,
         )
         keepalive = None
