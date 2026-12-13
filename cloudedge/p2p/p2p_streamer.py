@@ -1071,9 +1071,10 @@ class P2PStreamer:
 
         # Register
         client_id_val = api.session_data.get("userID", "")
+        profile = getattr(api, "app_profile", None)
         reg = sig.register(
             client_id=client_id_val,
-            brand="77",
+            brand=profile.p2p_brand if profile is not None else "77",
             country=api.country_code,
         )
         keepalive = None
@@ -1087,12 +1088,29 @@ class P2PStreamer:
         # Hello webrtcsvr
         sig.webrtc_hello_full()
 
-        # Query device status
-        status = self._retry_offline_signaling_status(
-            sig,
-            device_uuid,
-            sig.query_device_status(device_uuid),
-        )
+        # Some shared doorbells never answer the initial status (0xC7).
+        # Only replace that read, never a registration or media failure.
+        try:
+            status = sig.query_device_status(device_uuid)
+        except socket.timeout:
+            if not self._running:
+                return (0, 0)
+            try:
+                cloud_status = api.get_device_online_status(sn_num)
+            except Exception:
+                cloud_status = None
+            if not self._running:
+                return (0, 0)
+            if cloud_status not in ("online", "dormancy"):
+                raise  # preserve the signaling error for server failover
+            _LOGGER.info(
+                "No reply to status 0xC7 for %s, using OpenAPI status %s",
+                sn_num, cloud_status,
+            )
+            # No NAT or keepalive metadata. Dormancy uses the HTTP wake path.
+            status = {"status": cloud_status}
+        else:
+            status = self._retry_offline_signaling_status(sig, device_uuid, status)
         dev_status = status.get("status", "unknown")
         dev_nat = status.get("nat", {})
 

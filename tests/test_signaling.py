@@ -531,3 +531,12 @@ def test_drain_frames_reports_a_closed_connection():
     sig.sock = _Closed()
     with pytest.raises(ConnectionError):
         sig.drain_frames()
+
+
+def test_late_c7_after_timeout_does_not_consume_turn_reply():
+    coturn = {"cmd": "option", "coturn_ip": "198.51.100.7", "coturn_port": 9100}
+    sig = connected_client({2: [status_push("online"), webrtc_reply(coturn)]})
+    with pytest.raises(socket.timeout, match="0xc7"):
+        sig.query_device_status(DEVICE_UUID)
+    assert sig.request_coturn(DEVICE_UUID) == coturn
+    assert sig.wait_for_status(DEVICE_UUID, "online", timeout=1)["uuid"] == DEVICE_UUID

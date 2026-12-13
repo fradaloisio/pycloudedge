@@ -94,7 +94,11 @@ def decrypt_jpgx3_from_url(
         _LOGGER.debug("Failed to download alarm image: %s", _safe_exception_text(exc))
         return None
 
-    if ".jpgx3" in url or ".jpgx2" in url:
+    # Some alarm endpoints serve an ordinary JPEG under an encrypted suffix.
+    if r.content.startswith(b"\xff\xd8\xff"):
+        return r.content
+    path = url.partition("?")[0].lower()
+    if path.endswith((".jpgx3", ".jpgx2")):
         return decrypt_jpgx3(r.content, licence_id)
 
     return r.content

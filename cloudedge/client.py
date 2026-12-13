@@ -7,6 +7,7 @@ Provides authentication, device management, and configuration capabilities.
 """
 
 import os
+import re
 import json
 import time
 import base64
@@ -21,6 +22,7 @@ import math
 import tempfile
 import threading
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from functools import wraps
 from typing import Dict, List, Optional, Union, Any
 from urllib.parse import quote, urlencode
@@ -59,6 +61,27 @@ from .utils import (
     parse_retry_after,
     retry_on_failure,
 )
+
+
+@dataclass(frozen=True)
+class AppProfile:
+    """Meari application identity for one account and its P2P streams."""
+
+    source_app: str = SOURCE_APP
+    partner_id: str = "8"
+    p2p_brand: str = "77"
+    app_version: str = APP_VERSION
+    app_version_code: str = APP_VERSION_CODE
+
+    def __post_init__(self):
+        # Some requests interpolate these values directly into a signed query.
+        for key, value in asdict(self).items():
+            pattern = r"[a-zA-Z0-9._-]{1,32}" if key == "app_version" else r"[0-9]{1,10}"
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise ValueError(f"Invalid application profile field {key}")
+
+
+_DEFAULT_PROFILE = AppProfile()
 
 # Device online status values returned by get_device_online_status()
 DEVICE_STATUS_ONLINE = "online"
@@ -226,6 +249,8 @@ class CloudEdgeClient:
         session_cache_file: str = ".cloudedge_session_cache",
         enable_network_ping: bool = True,
         ping_timeout: float = 2.0,
+        *,
+        app_profile: AppProfile = _DEFAULT_PROFILE,
     ):
         """
         Initialize CloudEdge API client.
@@ -239,6 +264,7 @@ class CloudEdgeClient:
             session_cache_file (str): Path to session cache file
             enable_network_ping (bool): Enable ping-based online status when on same network
             ping_timeout (float): Ping timeout in seconds
+            app_profile: Application identity for this account (defaults to CloudEdge).
             
         Raises:
             ValidationError: If input validation fails
@@ -266,6 +292,7 @@ class CloudEdgeClient:
         if normalized_country_code == "UK":
             normalized_country_code = "GB"
 
+        self.app_profile = app_profile
         self.username = username
         self.password = password
         self.country_code = normalized_country_code
@@ -965,11 +992,16 @@ class CloudEdgeClient:
         
     def _cache_identity(self) -> Dict[str, Any]:
         """Account identity bound to a session cache entry (never secrets)."""
-        return {
+        identity = {
             "version": 2,
             "username": self.username.strip().lower(),
             "country_code": self.country_code,
         }
+
+        # Retain version-2 caches from existing CloudEdge installations.
+        if self.app_profile != _DEFAULT_PROFILE:
+            identity["app_profile"] = asdict(self.app_profile)
+        return identity
 
     def _load_session_cache(self) -> Optional[Dict]:
         """Load session data from cache file.
@@ -1076,16 +1108,16 @@ class CloudEdgeClient:
         phone_code_bare = self.phone_code.lstrip("+")
         params = {
             "phoneType": PHONE_TYPE,
-            "sourceApp": SOURCE_APP,
-            "appVer": APP_VERSION,
-            "appVerCode": APP_VERSION_CODE,
+            "sourceApp": self.app_profile.source_app,
+            "appVer": self.app_profile.app_version,
+            "appVerCode": self.app_profile.app_version_code,
             "localTime": str(timestamp),
             "t": str(timestamp),
             "lngType": DEFAULT_LANGUAGE,
             "countryCode": self.country_code,
             "userAccount": encrypted_account,
             "phoneCode": phone_code_bare,
-            "partnerId": "8",
+            "partnerId": self.app_profile.partner_id,
             "nonce": query_nonce,
         }
 
@@ -1232,11 +1264,11 @@ class CloudEdgeClient:
         
         login_data = {
             "phoneType": PHONE_TYPE,
-            "sourceApp": SOURCE_APP,
-            "appVer": APP_VERSION,
+            "sourceApp": self.app_profile.source_app,
+            "appVer": self.app_profile.app_version,
             "iotType": IOT_TYPE,
             "equipmentNo": " ",
-            "appVerCode": APP_VERSION_CODE,
+            "appVerCode": self.app_profile.app_version_code,
             "localTime": timestamp,
             "password": encrypted_password,
             "t": timestamp,
@@ -1388,9 +1420,9 @@ class CloudEdgeClient:
             ts = int(time.time() * 1000)
 
             params = {
-                'appVer': APP_VERSION, 'appVerCode': APP_VERSION_CODE,
+                'appVer': self.app_profile.app_version, 'appVerCode': self.app_profile.app_version_code,
                 'lngType': DEFAULT_LANGUAGE, 'phoneType': PHONE_TYPE,
-                'sdkVer': SDK_VERSION, 'sourceApp': SOURCE_APP,
+                'sdkVer': SDK_VERSION, 'sourceApp': self.app_profile.source_app,
                 'countryCode': self.country_code,
                 'phoneCode': self.phone_code,
                 'iotType': IOT_TYPE,
@@ -1555,12 +1587,12 @@ class CloudEdgeClient:
             raise AuthenticationError("Not authenticated")
             
         body = {
-            'appVer': APP_VERSION,
-            'appVerCode': APP_VERSION_CODE,
+            'appVer': self.app_profile.app_version,
+            'appVerCode': self.app_profile.app_version_code,
             'lngType': DEFAULT_LANGUAGE,
             'phoneType': PHONE_TYPE,
             'sdkVer': SDK_VERSION,
-            'sourceApp': SOURCE_APP,
+            'sourceApp': self.app_profile.source_app,
             'userID': self.session_data['userID'],
             'userToken': self.session_data['userToken']
         }
@@ -1591,10 +1623,10 @@ class CloudEdgeClient:
         nonce = int(time.time())
         
         params_str = (
-            f"appVer={APP_VERSION}&appVerCode={APP_VERSION_CODE}&"
+            f"appVer={self.app_profile.app_version}&appVerCode={self.app_profile.app_version_code}&"
             f"lngType={DEFAULT_LANGUAGE}&phoneType={PHONE_TYPE}&"
             f"signatureMethod=HMAC-SHA1&signatureNonce={nonce}&"
-            f"signatureVersion=1.0&sourceApp={SOURCE_APP}&timestamp={timestamp}&"
+            f"signatureVersion=1.0&sourceApp={self.app_profile.source_app}&timestamp={timestamp}&"
             f"userID={self.session_data['userID']}"
         )
         
@@ -1687,10 +1719,10 @@ class CloudEdgeClient:
         nonce = int(time.time())
         
         params_str = (
-            f"appVer={APP_VERSION}&appVerCode={APP_VERSION_CODE}&homeID={home_id}&"
+            f"appVer={self.app_profile.app_version}&appVerCode={self.app_profile.app_version_code}&homeID={home_id}&"
             f"lngType={DEFAULT_LANGUAGE}&phoneType={PHONE_TYPE}&"
             f"signatureMethod=HMAC-SHA1&signatureNonce={nonce}&"
-            f"signatureVersion=1.0&sourceApp={SOURCE_APP}&timestamp={timestamp}&"
+            f"signatureVersion=1.0&sourceApp={self.app_profile.source_app}&timestamp={timestamp}&"
             f"userID={self.session_data['userID']}"
         )
         
@@ -2138,8 +2170,8 @@ class CloudEdgeClient:
         """Sign the app wake form with the session token, keeping it out of the body."""
         ts = str(int(time.time() * 1000))
         params = {
-            "appVer": APP_VERSION, "appVerCode": APP_VERSION_CODE,
-            "lngType": DEFAULT_LANGUAGE, "phoneType": PHONE_TYPE, "sourceApp": SOURCE_APP,
+            "appVer": self.app_profile.app_version, "appVerCode": self.app_profile.app_version_code,
+            "lngType": DEFAULT_LANGUAGE, "phoneType": PHONE_TYPE, "sourceApp": self.app_profile.source_app,
             "countryCode": self.country_code, "phoneCode": self.phone_code,
             "userID": str(self.session_data["userID"]), "deviceID": str(device_id),
             "signatureMethod": "HMAC-SHA1", "signatureVersion": "1.0",

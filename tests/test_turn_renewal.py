@@ -1058,3 +1058,88 @@ def test_dormant_camera_can_use_turn_without_an_advertised_lan_endpoint(
     assert http_wakes == ["ppsl123"]
     assert (camera.advertised_ips, camera.advertised_port) == ([], 0)
     assert all(sock.closed for sock in server.sockets)
+
+
+@pytest.mark.parametrize("cloud_status", ["online", "dormancy"])
+def test_missing_c7_uses_confirmed_cloud_status(turn_env, monkeypatch, cloud_status):
+    from unittest.mock import Mock
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.query_device_status = Mock(side_effect=socket.timeout("0xc7"))
+    api = streamer._api
+    api.get_device_online_status = Mock(return_value=cloud_status)
+    api.wake_device = Mock()
+    api.wait_for_online = Mock(return_value=True)
+    stream = Mock(return_value=(2, 200))
+    monkeypatch.setattr(streamer, "_stream_with_turn", stream)
+    assert streamer._do_stream(sig) == (2, 200)
+    api.get_device_online_status.assert_called_once_with("ppsl123")
+    assert stream.call_args.args[5] == {}  # no invented NAT candidates
+    if cloud_status == "dormancy":
+        api.wake_device.assert_called_once_with("ppsl123", 0)
+        api.wait_for_online.assert_called_once()
+    else:
+        api.wake_device.assert_not_called()
+    assert all(sock.closed for sock in turn_env.server.sockets)
+
+
+@pytest.mark.parametrize("status", ["offline", None, "unknown", RuntimeError("API")])
+def test_missing_c7_needs_confirmation(turn_env, status):
+    from unittest.mock import Mock
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.query_device_status = Mock(side_effect=socket.timeout("0xc7"))
+    streamer._api.get_device_online_status = Mock(side_effect=[status])
+    with pytest.raises(socket.timeout, match="0xc7"):
+        streamer._do_stream(sig)
+    assert not turn_env.server.sockets
+
+
+def test_registration_timeout_never_falls_back_to_cloud():
+    from unittest.mock import Mock
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.register = Mock(side_effect=socket.timeout("register"))
+    streamer._api.get_device_online_status = Mock(return_value="online")
+    with pytest.raises(socket.timeout, match="register"):
+        streamer._do_stream(sig)
+    streamer._api.get_device_online_status.assert_not_called()
+
+
+def test_p2p_registration_uses_this_accounts_brand(turn_env, monkeypatch):
+    from unittest.mock import Mock
+    from cloudedge import AppProfile
+
+    streamer = _make_streamer()
+    streamer._api.app_profile = AppProfile(p2p_brand="84")
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.register = Mock(return_value={})
+    monkeypatch.setattr(streamer, "_stream_with_turn", Mock(return_value=(2, 200)))
+    assert streamer._do_stream(sig) == (2, 200)
+    assert sig.register.call_args.kwargs["brand"] == "84"
+
+
+def test_stop_during_c7_fallback_never_wakes_device(turn_env):
+    from unittest.mock import Mock
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.query_device_status = Mock(side_effect=socket.timeout("0xc7"))
+
+    def stop(serial):
+        streamer.request_stop()
+        return "dormancy"
+
+    streamer._api.get_device_online_status = stop
+    streamer._api.wake_device = Mock()
+    assert streamer._do_stream(sig) == (0, 0)
+    streamer._api.wake_device.assert_not_called()
+    assert not turn_env.server.sockets

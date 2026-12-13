@@ -60,6 +60,26 @@ Optional dependencies:
 - **python-dotenv** (≥0.19.0) - For loading environment variables in examples
 - **paho-mqtt** (≥2.0.0) - For the MQTT push-event listener (`pip install pycloudedge[mqtt]`)
 
+### Other Meari applications
+
+`CloudEdgeClient` accepts a keyword-only `app_profile` argument. Pass an
+`AppProfile` with the original application's verified `source_app`,
+`partner_id` and `p2p_brand` strings. The optional `app_version` and
+`app_version_code` fields default to CloudEdge values. Use a distinct cache
+path per account and profile. Changing a profile invalidates the cached login
+on that path. The default profile can reuse existing CloudEdge sessions.
+
+A 1018 response alone cannot identify the original app or its IDs. No
+Fondail preset has been verified.
+
+### Doorbell startup
+
+When the initial status request (0xC7) times out, the streamer checks the
+same device through OpenAPI. An online camera can continue to TURN
+negotiation. A sleeping camera follows the HTTP wake sequence. If OpenAPI
+cannot confirm either status, the original timeout reaches the normal
+signaling server retry logic.
+
 ### Operational contract
 
 - **Thread safety**: one `CloudEdgeClient` may be shared across threads (the
