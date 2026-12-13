@@ -62,14 +62,23 @@ Optional dependencies:
 
 ### Other Meari applications
 
-`CloudEdgeClient` accepts a keyword-only `app_profile` argument. Pass an
-`AppProfile` with the original application's verified `source_app`,
-`partner_id` and `p2p_brand` strings. The optional `app_version` and
-`app_version_code` fields default to CloudEdge values. Use a distinct cache
-path per account and profile. Changing a profile invalidates the cached login
-on that path. The default profile can reuse existing CloudEdge sessions.
+Select the profile of the app in which the user registered the account.
+Camera model, factory, country and phone prefix do not select an app.
+Omitting the keyword-only `app_profile` argument to `CloudEdgeClient`, or
+passing `None`, uses the standard CloudEdge profile.
 
-A 1018 response alone cannot identify the original app or its IDs. No
+| AppProfile field | CloudEdge default | Used for |
+|---|---|---|
+| `source_app` | `8` | Regional discovery, login, account requests and wake |
+| `partner_id` | `8` | Regional discovery and MQTT/OpenAPI platform configuration |
+| `p2p_brand` | `77` | Live stream registration |
+| `app_version` | `6.2.8` | App API requests |
+| `app_version_code` | `643` | App API requests |
+
+For another application, pass an `AppProfile` with its verified IDs as strings.
+Use a distinct cache path per account and profile. A profile change invalidates
+the cached login on that path. The default profile can reuse existing CloudEdge
+sessions. A 1018 response alone cannot identify the app or its IDs. No
 Fondail preset has been verified.
 
 ### Doorbell startup

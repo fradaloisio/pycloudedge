@@ -54,3 +54,45 @@ def test_profile_scopes_discovery_login_inventory_and_cache(tmp_path):
 def test_invalid_profile_fields_are_rejected(kwargs):
     with pytest.raises(ValueError):
         AppProfile(**kwargs)
+
+
+def test_explicit_none_preserves_cloudedge_defaults(tmp_path):
+    opts = {"session_cache_file": str(tmp_path / "session")}
+    user = ("user@example.test", "password", "BR", "+55")
+    client = CloudEdgeClient(*user, **opts, app_profile=None)
+    assert client.app_profile == AppProfile()
+    assert client._cache_identity() == CloudEdgeClient(*user, **opts)._cache_identity()
+    with pytest.raises(TypeError, match="app_profile"):
+        CloudEdgeClient(*user, **opts, app_profile="8")
+
+
+@pytest.mark.parametrize("partner", ["8", "83"])
+def test_platform_config_uses_account_partner_for_mqtt_and_openapi(tmp_path, partner):
+    import base64
+    import json
+    from Crypto.Cipher import AES
+    from Crypto.Util.Padding import pad
+
+    client = CloudEdgeClient(
+        "user@example.test", "password", "BR", "+55",
+        app_profile=AppProfile(partner_id=partner),
+        session_cache_file=str(tmp_path / "session"),
+    )
+    client.BASE_URL = "https://api.example.test"
+    client.session_data = {"userID": "123", "userToken": "fake"}
+    expiry = int((time.time() + 3600) * 1000)
+    # Construct an offline response with fake values for this partner only.
+    expected = {"accessid": "test-id", "accesskey": "test-key"}
+    payload = base64.b64encode(json.dumps(expected).encode()) + b"-signature"
+    key = base64.b64encode(f"123{partner}a{expiry}".encode())[:16]
+    cipher = AES.new(key, AES.MODE_CBC, key)
+    signature = base64.b64encode(cipher.encrypt(pad(payload, AES.block_size))).decode()
+    with patch.object(client._session, "get") as fetch:
+        fetch.return_value.json.return_value = {"resultCode": "1001", "result": {
+            "pfApi": {"platform": {"signature": signature, "expireTime": expiry},
+                      "mqtt": {"host": "mqtt.example.test", "port": "1883"}}
+        }}
+        client._fetch_iot_config(force_refresh=True)
+    assert client.session_data["iotPlatformKeys"] == expected
+    assert client.session_data["mqtt"]["mqtt_access_id"] == expected["accessid"]
+    assert client.session_data["mqtt"]["mqtt_access_key"] == expected["accesskey"]

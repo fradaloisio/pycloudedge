@@ -250,7 +250,7 @@ class CloudEdgeClient:
         enable_network_ping: bool = True,
         ping_timeout: float = 2.0,
         *,
-        app_profile: AppProfile = _DEFAULT_PROFILE,
+        app_profile: Optional[AppProfile] = None,
     ):
         """
         Initialize CloudEdge API client.
@@ -292,7 +292,9 @@ class CloudEdgeClient:
         if normalized_country_code == "UK":
             normalized_country_code = "GB"
 
-        self.app_profile = app_profile
+        if app_profile is not None and not isinstance(app_profile, AppProfile):
+            raise TypeError("app_profile must be an AppProfile or None")
+        self.app_profile = _DEFAULT_PROFILE if app_profile is None else app_profile
         self.username = username
         self.password = password
         self.country_code = normalized_country_code
@@ -921,12 +923,14 @@ class CloudEdgeClient:
         except Exception as e:
             raise CloudEdgeError(f"Error during password encryption: {e}")
             
-    def _aes_encode_param(self, user_account: str, api_endpoint: str, partner_id: int = 8, 
+    def _aes_encode_param(self, user_account: str, api_endpoint: str, partner_id: Optional[str] = None,
                          ttid: str = "", timestamp: Optional[int] = None) -> str:
         """Encrypt userAccount using AES encryption."""
         if timestamp is None:
             timestamp = int(time.time() * 1000)
         
+        if partner_id is None:
+            partner_id = self.app_profile.partner_id
         key_material = f"{api_endpoint}{partner_id}{ttid}{timestamp}"
         key_b64 = base64.b64encode(key_material.encode('utf-8')).decode('utf-8')
         aes_key = key_b64[:16].encode('utf-8')
@@ -1467,7 +1471,6 @@ class CloudEdgeClient:
                 # The MQTT broker authenticates with the *decrypted* access_id
                 # (not the raw "mearicloud" value from the login response).
                 # Key derivation: base64(userID + PARTNER_ID + TTID + expireTime)[:16]
-                PARTNER_ID = "8"
                 TTID = "a"
 
                 access_id = ""
@@ -1478,7 +1481,7 @@ class CloudEdgeClient:
 
                 if plat_sig and expire_time:
                     try:
-                        key_raw = f"{user_id}{PARTNER_ID}{TTID}{expire_time}"
+                        key_raw = f"{user_id}{self.app_profile.partner_id}{TTID}{expire_time}"
                         key16 = base64.b64encode(key_raw.encode()).decode().rstrip("=")[:16]
                         decrypted = self._aes_cbc_decrypt(plat_sig, key16)
                         info_b64 = decrypted.split("-")[0]
@@ -2193,7 +2196,7 @@ class CloudEdgeClient:
 
         1. **OpenAPI** ``/openapi/device/awaken`` — cloud-to-camera push via
            the IoT platform (requires OpenAPI credentials).
-        2. **REST** ``/v1/app/bell/remote/wake`` — legacy bell/doorbell wake
+        2. **REST** ``/v1/app/bell/remote/wake`` — signed bell/doorbell wake
            signal (requires *device_id*).
 
         Both methods are attempted; success is reported if at least one
@@ -2249,12 +2252,11 @@ class CloudEdgeClient:
                     "Content-Type": "application/x-www-form-urlencoded",
                     "User-Agent": DEFAULT_HEADERS['User-Agent'],
                 }
-                if ca_key := self.session_data.get("caKey"):
-                    device_body = self._signed_bell_wake_body(device_id)
-                    headers.update(self._generate_xca_headers(user_token=ca_key))
-                else:
-                    # Older cached sessions lack the app signing key.
-                    device_body = self._generate_device_body({'deviceID': str(device_id)})
+                # Use the same signed form for all sessions. The login uses
+                # CA_KEY even when a caller did not persist it in the cache.
+                ca_key = self.session_data.get("caKey") or CA_KEY
+                device_body = self._signed_bell_wake_body(device_id)
+                headers.update(self._generate_xca_headers(user_token=ca_key))
                 response = self._make_request(
                     'POST',
                     f"{self.BASE_URL}/v1/app/bell/remote/wake",
@@ -2262,7 +2264,7 @@ class CloudEdgeClient:
                     data=device_body,
                     timeout=DEFAULT_TIMEOUT,
                 )
-                if response.json().get('resultCode') in ('1001', '0'):
+                if str(response.json().get("resultCode")) in ("1001", "0"):
                     self._log(f"Bell wake sent for device_id={device_id}")
                     success = True
             except Exception as e:

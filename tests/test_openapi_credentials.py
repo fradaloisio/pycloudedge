@@ -109,14 +109,16 @@ def test_bell_wake_signs_app_form_after_openapi_wake(client):
     assert headers["X-Ca-Sign"] and headers["X-Ca-Nonce"] and headers["X-Ca-Timestamp"]
 
 
-def test_bell_wake_with_legacy_session(client):
+def test_bell_wake_without_cached_app_key_still_uses_signed_form(client):
+    from cloudedge.constants import CA_KEY
     client.session_data.pop("iotPlatformKeys")
     client._make_request = Mock(return_value=response({"resultCode": "1001"}))
     assert client.wake_device("123456789", 42) is True
     request = client._make_request.call_args
     assert request.kwargs["data"]["deviceID"] == "42"
-    assert request.kwargs["data"]["userToken"] == "token"
-    assert "X-Ca-Key" not in request.kwargs["headers"]
+    assert "userToken" not in request.kwargs["data"]
+    assert request.kwargs["data"]["signature"]
+    assert request.kwargs["headers"]["X-Ca-Key"] == CA_KEY
 
 
 def test_rejected_wake_is_not_success(client):

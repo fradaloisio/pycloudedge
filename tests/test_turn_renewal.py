@@ -1076,6 +1076,7 @@ def test_missing_c7_uses_confirmed_cloud_status(turn_env, monkeypatch, cloud_sta
     monkeypatch.setattr(streamer, "_stream_with_turn", stream)
     assert streamer._do_stream(sig) == (2, 200)
     api.get_device_online_status.assert_called_once_with("ppsl123")
+    sig.query_device_status.assert_called_once_with("device-uuid")
     assert stream.call_args.args[5] == {}  # no invented NAT candidates
     if cloud_status == "dormancy":
         api.wake_device.assert_called_once_with("ppsl123", 0)
@@ -1142,4 +1143,18 @@ def test_stop_during_c7_fallback_never_wakes_device(turn_env):
     streamer._api.wake_device = Mock()
     assert streamer._do_stream(sig) == (0, 0)
     streamer._api.wake_device.assert_not_called()
+    assert not turn_env.server.sockets
+
+
+def test_missing_c7_preserves_account_rejection(turn_env):
+    from unittest.mock import Mock
+    from cloudedge import AuthenticationError
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.query_device_status = Mock(side_effect=socket.timeout("0xc7"))
+    streamer._api.get_device_online_status = Mock(side_effect=AuthenticationError("rejected"))
+    with pytest.raises(AuthenticationError, match="rejected"):
+        streamer._do_stream(sig)
     assert not turn_env.server.sockets

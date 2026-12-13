@@ -46,6 +46,7 @@ from .turn_client import (
 )
 from .kcp_tunnel import KcpTunnel, parse_kcp_segments, parse_iva_frame
 from ..client import CloudEdgeClient
+from ..exceptions import AuthenticationError
 from ..stream_profiles import select_default_live_stream_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -922,6 +923,9 @@ class P2PStreamer:
                         f"P2P candidate {sig_host}:{sig_port} produced no stream"
                     )
                     _LOGGER.warning("%s", last_error)
+                except AuthenticationError:
+                    # A different signaling server cannot repair the account.
+                    raise
                 except Exception as exc:
                     last_error = exc
                     if self._running:
@@ -1021,6 +1025,7 @@ class P2PStreamer:
         status: dict[str, Any],
         *,
         peer_port: int = 0,
+        status_timed_out: bool = False,
     ) -> dict[str, Any] | None:
         keepalive = status.get("contact", {}).get("keepalive", {})
         if keepalive:
@@ -1048,6 +1053,10 @@ class P2PStreamer:
                 return online_status
 
         if self._api.wait_for_online(self._sn_num, timeout=30.0, poll_interval=2.0):
+            # OpenAPI already confirmed the wake. Avoid a second full wait
+            # on a server that did not respond to the initial status query.
+            if status_timed_out:
+                return {"status": "online"}
             try:
                 status = sig.query_device_status(device_uuid)
             except Exception:
@@ -1090,13 +1099,17 @@ class P2PStreamer:
 
         # Some shared doorbells never answer the initial status (0xC7).
         # Only replace that read, never a registration or media failure.
+        status_timed_out = False
         try:
             status = sig.query_device_status(device_uuid)
         except socket.timeout:
+            status_timed_out = True
             if not self._running:
                 return (0, 0)
             try:
                 cloud_status = api.get_device_online_status(sn_num)
+            except AuthenticationError:
+                raise
             except Exception:
                 cloud_status = None
             if not self._running:
@@ -1136,7 +1149,8 @@ class P2PStreamer:
                     else:
                         peer_port = peer_sock.getsockname()[1]
                 online_status = self._wake_dormant_device(
-                    sig, device_uuid, status, peer_port=peer_port
+                    sig, device_uuid, status, peer_port=peer_port,
+                    status_timed_out=status_timed_out,
                 )
                 if not online_status:
                     _LOGGER.warning("Camera did not come online")
