@@ -82,16 +82,21 @@ class FakeTurnSocket:
     def __init__(self, server):
         self._server = server
         self.timeout = 5.0
+        self.port = 41000 + len(server.sockets)
+        self.bound = False
         self.closed = False
 
     def bind(self, address):
-        return None
+        self.bound = True
 
     def getsockname(self):
-        return ("0.0.0.0", 41000 + len(self._server.sockets))
+        return ("0.0.0.0", self.port if self.bound else 0)
 
     def settimeout(self, timeout):
         self.timeout = timeout
+
+    def gettimeout(self):
+        return self.timeout
 
     def setblocking(self, flag):
         return None
@@ -146,7 +151,7 @@ class ScriptedTurnServer:
     def socket_factory(self, *args):
         sock = FakeTurnSocket(self)
         self.sockets.append(sock)
-        if self.control is None:
+        if self.control is None or self.control.closed:
             self.control = sock
         return sock
 
@@ -903,3 +908,263 @@ def test_do_stream_closes_sockets_when_stream_loop_completes(
 
     assert streamer._do_stream(_LifecycleSig()) == (2, 200)
     assert all(sock.closed for sock in server.sockets)
+
+
+class _DormantCamera(_LifecycleSig):
+    def __init__(self, server):
+        self.server = server
+        self.advertised_port = None
+        self.advertised_ips = None
+        self.wake_socket = None
+
+    def query_device_status(self, device_uuid):
+        return {"status": "dormancy", "contact": {"keepalive": {"node": "natsvr"}}}
+
+    def send_wake_connect(self, device_uuid, contact, local_ips, port):
+        self.advertised_port = port
+        self.advertised_ips = local_ips
+        for sock in self.server.sockets:
+            if sock.bound and not sock.closed and sock.port == port:
+                self.wake_socket = sock
+                self.server.control = None  # The next socket is the TURN control path.
+                break
+
+    def wait_for_status(self, device_uuid, status, timeout):
+        return {"status": "online"}
+
+
+def test_dormant_wake_advertises_the_media_socket_and_survives_early_lan_traffic(
+    turn_env, monkeypatch
+):
+    camera = _DormantCamera(turn_env.server)
+    # More datagrams than the 20 reads the old discovery loop allowed: a camera
+    # sent 25 to the advertised port after a long sleep.
+    early_packets = [(b"camera", ("192.168.1.30", 40000))] * 25
+    recvfrom, sendto = FakeTurnSocket.recvfrom, FakeTurnSocket.sendto
+
+    def recv_wake_packets(sock, size):
+        if sock is not camera.wake_socket:
+            return recvfrom(sock, size)
+        if not early_packets:
+            raise socket.timeout()
+        return early_packets.pop(0)
+
+    def send_binding(sock, packet, addr):
+        if sock is not camera.wake_socket:
+            return sendto(sock, packet, addr)
+        mapped = struct.pack(
+            ">HHBBH4s", 1, 8, 0, 1, 45678, socket.inet_aton("203.0.113.1")
+        )
+        response = struct.pack(">HHI", 0x0101, len(mapped), 0x2112A442)
+        early_packets.append((response + packet[8:20] + mapped, addr))
+
+    def check_media_socket(self, sig, turn, *args):
+        assert camera.wake_socket is not None, (
+            "the advertised port must be bound during wake"
+        )
+        assert turn.peer_local_port == camera.advertised_port
+        assert turn.local_port != camera.advertised_port
+        assert (turn.peer_mapped_ip, turn.peer_mapped_port) == ("203.0.113.1", 45678)
+        return (1, 100)
+
+    monkeypatch.setattr(FakeTurnSocket, "recvfrom", recv_wake_packets)
+    monkeypatch.setattr(FakeTurnSocket, "sendto", send_binding)
+    monkeypatch.setattr(
+        p2p_streamer.socket,
+        "getaddrinfo",
+        lambda *args: [
+            (None, None, None, None, ("192.168.1.2", 0)),
+            (None, None, None, None, ("169.254.10.2", 0)),
+        ],
+    )
+    monkeypatch.delenv("CLOUDEDGE_P2P_ADVERTISE_IP", raising=False)
+    monkeypatch.setattr(P2PStreamer, "_stream_with_turn", check_media_socket)
+
+    assert _make_streamer()._do_stream(camera) == (1, 100)
+
+    assert camera.advertised_ips == ["192.168.1.2"]
+    assert camera.wake_socket.closed
+
+
+def test_peer_stun_binding_times_out_during_ongoing_camera_traffic(
+    turn_env, monkeypatch
+):
+    clock = turn_env.clock
+    turn = _connected_turn(clock)
+    try:
+        peer = turn.peer_sock
+        previous_timeout = peer.gettimeout()
+
+        def recv_camera_packet(size):
+            # One datagram every two seconds, with a silent STUN server.
+            if peer.gettimeout() < 2.0:
+                clock.advance(peer.gettimeout())
+                raise socket.timeout()
+            clock.advance(2.0)
+            return b"camera", ("192.168.1.30", 40000)
+
+        monkeypatch.setattr(peer, "recvfrom", recv_camera_packet)
+        start = clock()
+        assert not turn.peer_stun_binding()
+        assert clock() - start == 5.0
+        assert peer.gettimeout() == previous_timeout
+    finally:
+        turn.close()
+
+
+def test_dormant_wake_socket_closes_if_turn_credentials_fail(turn_env, monkeypatch):
+    class Camera(_DormantCamera):
+        def request_coturn(self, device_uuid):
+            raise OSError("signaling closed before TURN credentials")
+
+    monkeypatch.setenv("CLOUDEDGE_P2P_ADVERTISE_IP", "192.168.1.2")
+    camera = Camera(turn_env.server)
+
+    with pytest.raises(OSError, match="signaling closed before TURN credentials"):
+        _make_streamer()._do_stream(camera)
+
+    assert camera.wake_socket is not None
+    assert camera.wake_socket.closed
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["early-bind-fails", "remote"])
+def test_dormant_camera_can_use_turn_without_an_advertised_lan_endpoint(
+    turn_env, monkeypatch, remote
+):
+    server = turn_env.server
+    camera = _DormantCamera(server)
+    http_wakes = []
+
+    def bind(sock, address):
+        if not remote and len(server.sockets) == 1:
+            raise OSError("early UDP bind failed")
+        sock.bound = True
+
+    def use_relay(self, sig, turn, *args):
+        assert (turn.relay_ip, turn.relay_port) == ("198.51.100.99", 37000)
+        return (1, 100)
+
+    monkeypatch.setattr(FakeTurnSocket, "bind", bind)
+    monkeypatch.setattr(
+        _LifecycleApi,
+        "wake_device",
+        lambda self, serial_number, device_id: http_wakes.append(serial_number),
+        raising=False,
+    )
+    monkeypatch.setattr(P2PStreamer, "_stream_with_turn", use_relay)
+    streamer = P2PStreamer(_LifecycleApi(), {"serial_number": "ppsl123"}, remote=remote)
+
+    assert streamer._do_stream(camera) == (1, 100)
+    assert http_wakes == ["ppsl123"]
+    assert (camera.advertised_ips, camera.advertised_port) == ([], 0)
+    assert all(sock.closed for sock in server.sockets)
+
+
+@pytest.mark.parametrize("cloud_status", ["online", "dormancy"])
+def test_missing_c7_uses_confirmed_cloud_status(turn_env, monkeypatch, cloud_status):
+    from unittest.mock import Mock
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.query_device_status = Mock(side_effect=socket.timeout("0xc7"))
+    api = streamer._api
+    api.get_device_online_status = Mock(return_value=cloud_status)
+    api.wake_device = Mock()
+    api.wait_for_online = Mock(return_value=True)
+    stream = Mock(return_value=(2, 200))
+    monkeypatch.setattr(streamer, "_stream_with_turn", stream)
+    assert streamer._do_stream(sig) == (2, 200)
+    api.get_device_online_status.assert_called_once_with("ppsl123")
+    sig.query_device_status.assert_called_once_with("device-uuid")
+    assert stream.call_args.args[5] == {}  # no invented NAT candidates
+    if cloud_status == "dormancy":
+        api.wake_device.assert_called_once_with("ppsl123", 0)
+        api.wait_for_online.assert_called_once()
+    else:
+        api.wake_device.assert_not_called()
+    assert all(sock.closed for sock in turn_env.server.sockets)
+
+
+@pytest.mark.parametrize("status", ["offline", None, "unknown", RuntimeError("API")])
+def test_missing_c7_needs_confirmation(turn_env, status):
+    from unittest.mock import Mock
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.query_device_status = Mock(side_effect=socket.timeout("0xc7"))
+    streamer._api.get_device_online_status = Mock(side_effect=[status])
+    with pytest.raises(socket.timeout, match="0xc7"):
+        streamer._do_stream(sig)
+    assert not turn_env.server.sockets
+
+
+def test_registration_timeout_never_falls_back_to_cloud():
+    from unittest.mock import Mock
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.register = Mock(side_effect=socket.timeout("register"))
+    streamer._api.get_device_online_status = Mock(return_value="online")
+    with pytest.raises(socket.timeout, match="register"):
+        streamer._do_stream(sig)
+    streamer._api.get_device_online_status.assert_not_called()
+
+
+@pytest.mark.parametrize("app,brand,version", [
+    ("custom", "84", "5.9.2a16"),
+    ("cloudedge", "77", "5.9.2a16"),
+    ("cococam", "82", "6.1.1a8.0.0"),
+])
+def test_p2p_registration_uses_this_accounts_brand(turn_env, monkeypatch, app, brand, version):
+    from unittest.mock import Mock
+    from cloudedge import AppProfile, CLOUDEDGE_PROFILE, COCOCAM_PROFILE
+
+    streamer = _make_streamer()
+    streamer._api.app_profile = {
+        "custom": AppProfile(p2p_brand="84"),
+        "cloudedge": CLOUDEDGE_PROFILE,
+        "cococam": COCOCAM_PROFILE,
+    }[app]
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.register = Mock(return_value={})
+    monkeypatch.setattr(streamer, "_stream_with_turn", Mock(return_value=(2, 200)))
+    assert streamer._do_stream(sig) == (2, 200)
+    assert sig.register.call_args.kwargs["brand"] == brand
+    assert sig.register.call_args.kwargs["app_ver"] == version
+
+
+def test_stop_during_c7_fallback_never_wakes_device(turn_env):
+    from unittest.mock import Mock
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.query_device_status = Mock(side_effect=socket.timeout("0xc7"))
+
+    def stop(serial):
+        streamer.request_stop()
+        return "dormancy"
+
+    streamer._api.get_device_online_status = stop
+    streamer._api.wake_device = Mock()
+    assert streamer._do_stream(sig) == (0, 0)
+    streamer._api.wake_device.assert_not_called()
+    assert not turn_env.server.sockets
+
+
+def test_missing_c7_preserves_account_rejection(turn_env):
+    from unittest.mock import Mock
+    from cloudedge import AuthenticationError
+
+    streamer = _make_streamer()
+    streamer._running = True
+    sig = _LifecycleSig()
+    sig.query_device_status = Mock(side_effect=socket.timeout("0xc7"))
+    streamer._api.get_device_online_status = Mock(side_effect=AuthenticationError("rejected"))
+    with pytest.raises(AuthenticationError, match="rejected"):
+        streamer._do_stream(sig)
+    assert not turn_env.server.sockets

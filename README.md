@@ -60,6 +60,41 @@ Optional dependencies:
 - **python-dotenv** (≥0.19.0) - For loading environment variables in examples
 - **paho-mqtt** (≥2.0.0) - For the MQTT push-event listener (`pip install pycloudedge[mqtt]`)
 
+### Other Meari applications
+
+Select the profile of the app in which the user registered the account.
+Camera model, factory, country and phone prefix do not select an app.
+Omitting the keyword-only `app_profile` argument to `CloudEdgeClient`, or
+passing `None`, uses the standard CloudEdge profile.
+
+For Cococam, pass `app_profile=COCOCAM_PROFILE` when constructing
+`CloudEdgeClient`. Both presets are immutable, so accounts from both
+applications can run in the same process. The Cococam settings come from
+[PR #6](https://github.com/fradaloisio/pycloudedge/pull/6).
+
+| AppProfile field | CLOUDEDGE_PROFILE | COCOCAM_PROFILE |
+|---|---|---|
+| `source_app` | `8` | `82` |
+| `partner_id` | `8` | `82` |
+| `p2p_brand` | `77` | `82` |
+| `app_version` | `6.2.8` | `6.1.1` |
+| `app_version_code` | `643` | `611` |
+| `p2p_app_version` | `5.9.2a16` | `6.1.1a8.0.0` |
+
+For another application, pass an `AppProfile` with its verified IDs as strings.
+Use a distinct cache path per account and profile. A profile change invalidates
+the cached login on that path. The default profile can reuse existing CloudEdge
+sessions. A 1018 response alone cannot identify the app or its IDs. No
+Fondail preset has been verified.
+
+### Doorbell startup
+
+When the initial status request (0xC7) times out, the streamer checks the
+same device through OpenAPI. An online camera can continue to TURN
+negotiation. A sleeping camera follows the HTTP wake sequence. If OpenAPI
+cannot confirm either status, the original timeout reaches the normal
+signaling server retry logic.
+
 ### Operational contract
 
 - **Thread safety**: one `CloudEdgeClient` may be shared across threads (the
@@ -585,18 +620,18 @@ mypy cloudedge/
 
 ### Building and Publishing
 
-See [Release preparation](RELEASE.md) for the 0.2.0 candidate build, installed
-artifact checks and the coordinated release with CloudEdge Home Assistant 1.6.0.
+See [Release preparation](RELEASE.md) for the 0.3.0 candidate build, installed
+artifact checks and the coordinated release with CloudEdge Home Assistant 1.7.0.
 The version comes from Git tags through `setuptools_scm`; do not edit the
 generated `cloudedge/_version.py` file.
 
 ```bash
 # Prepare a local candidate before creating the release tag; this does not publish.
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.2.0 python -m build --outdir dist-staging/0.2.0
-python -m twine check --strict dist-staging/0.2.0/*
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.3.0 python -m build --outdir dist-staging/0.3.0
+python -m twine check --strict dist-staging/0.3.0/*
 ```
 
-After release approval, create the `v0.2.0` tag on the approved commit, build
+After release approval, create the `v0.3.0` tag on the approved commit, build
 again from a clean checkout of that tag without the version override, and
 validate those artifacts before uploading:
 

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
+from urllib.parse import unquote
 from typing import Optional
 
 from .utils import _safe_exception_text
@@ -94,7 +96,12 @@ def decrypt_jpgx3_from_url(
         _LOGGER.debug("Failed to download alarm image: %s", _safe_exception_text(exc))
         return None
 
-    if ".jpgx3" in url or ".jpgx2" in url:
+    # Some alarm endpoints serve an ordinary JPEG under an encrypted suffix.
+    if r.content.startswith(b"\xff\xd8\xff"):
+        return r.content
+    # The file can appear in the path, a thumbnail route or a query field.
+    # A signed URL is used verbatim for the request, decoded only for detection.
+    if re.search(r"\.jpgx[23](?=$|[/;?&#])", unquote(url), re.IGNORECASE):
         return decrypt_jpgx3(r.content, licence_id)
 
     return r.content

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- Add the Cococam account preset from [PR #6](https://github.com/fradaloisio/pycloudedge/pull/6) including its P2P registration version.
+- Support per-account Meari app settings for login, platform configuration,
+  wake and P2P registration. Existing CloudEdge sessions keep their defaults.
+- Use the bound LAN media port during signaling wake and sign the REST wake.
+- After an initial status timeout (0xC7), check OpenAPI and skip the second
+  signaling wait when a sleeping device comes online. Keep authentication
+  failures distinct from timeouts.
+- Handle plain JPEGs and encrypted alarm photos in thumbnail paths or query fields.
+
+Requires Python 3.10 or newer. Cococam support is experimental.
+
 ## 0.2.0
 
 - The `homes` and `list` CLI commands now retry once with a fresh login when the API rejects the cached session with code 1023.

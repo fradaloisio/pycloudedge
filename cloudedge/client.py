@@ -7,6 +7,7 @@ Provides authentication, device management, and configuration capabilities.
 """
 
 import os
+import re
 import json
 import time
 import base64
@@ -21,6 +22,7 @@ import math
 import tempfile
 import threading
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from functools import wraps
 from typing import Dict, List, Optional, Union, Any
 from urllib.parse import quote, urlencode
@@ -58,6 +60,38 @@ from .utils import (
     _url_without_query,
     parse_retry_after,
     retry_on_failure,
+)
+
+
+@dataclass(frozen=True)
+class AppProfile:
+    """Meari application identity for one account and its P2P streams."""
+
+    source_app: str = SOURCE_APP
+    partner_id: str = "8"
+    p2p_brand: str = "77"
+    app_version: str = APP_VERSION
+    app_version_code: str = APP_VERSION_CODE
+    p2p_app_version: str = "5.9.2a16"
+
+    def __post_init__(self):
+        # Some requests interpolate these values directly into a signed query.
+        for key, value in asdict(self).items():
+            pattern = r"[a-zA-Z0-9._-]{1,32}" if key in ("app_version", "p2p_app_version") else r"[0-9]{1,10}"
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise ValueError(f"Invalid application profile field {key}")
+
+
+CLOUDEDGE_PROFILE = AppProfile()
+# Values verified by the contributor in fradaloisio/pycloudedge#6. The
+# presence server advertises a different version string from the REST API.
+COCOCAM_PROFILE = AppProfile(
+    source_app="82",
+    partner_id="82",
+    p2p_brand="82",
+    app_version="6.1.1",
+    app_version_code="611",
+    p2p_app_version="6.1.1a8.0.0",
 )
 
 # Device online status values returned by get_device_online_status()
@@ -114,6 +148,7 @@ _APP_STREAMING_METADATA_FIELDS = {
     "share_access_sign": "shareAccessSign",
     "as_friend": "asFriend",
     "device_region": "region",
+    "factory": "factory",
 }
 
 
@@ -225,6 +260,8 @@ class CloudEdgeClient:
         session_cache_file: str = ".cloudedge_session_cache",
         enable_network_ping: bool = True,
         ping_timeout: float = 2.0,
+        *,
+        app_profile: Optional[AppProfile] = None,
     ):
         """
         Initialize CloudEdge API client.
@@ -238,6 +275,7 @@ class CloudEdgeClient:
             session_cache_file (str): Path to session cache file
             enable_network_ping (bool): Enable ping-based online status when on same network
             ping_timeout (float): Ping timeout in seconds
+            app_profile: Application identity for this account (defaults to CloudEdge).
             
         Raises:
             ValidationError: If input validation fails
@@ -265,6 +303,9 @@ class CloudEdgeClient:
         if normalized_country_code == "UK":
             normalized_country_code = "GB"
 
+        if app_profile is not None and not isinstance(app_profile, AppProfile):
+            raise TypeError("app_profile must be an AppProfile or None")
+        self.app_profile = CLOUDEDGE_PROFILE if app_profile is None else app_profile
         self.username = username
         self.password = password
         self.country_code = normalized_country_code
@@ -893,12 +934,14 @@ class CloudEdgeClient:
         except Exception as e:
             raise CloudEdgeError(f"Error during password encryption: {e}")
             
-    def _aes_encode_param(self, user_account: str, api_endpoint: str, partner_id: int = 8, 
+    def _aes_encode_param(self, user_account: str, api_endpoint: str, partner_id: Optional[str] = None,
                          ttid: str = "", timestamp: Optional[int] = None) -> str:
         """Encrypt userAccount using AES encryption."""
         if timestamp is None:
             timestamp = int(time.time() * 1000)
         
+        if partner_id is None:
+            partner_id = self.app_profile.partner_id
         key_material = f"{api_endpoint}{partner_id}{ttid}{timestamp}"
         key_b64 = base64.b64encode(key_material.encode('utf-8')).decode('utf-8')
         aes_key = key_b64[:16].encode('utf-8')
@@ -964,11 +1007,20 @@ class CloudEdgeClient:
         
     def _cache_identity(self) -> Dict[str, Any]:
         """Account identity bound to a session cache entry (never secrets)."""
-        return {
+        identity = {
             "version": 2,
             "username": self.username.strip().lower(),
             "country_code": self.country_code,
         }
+
+        # Retain version-2 caches from existing CloudEdge installations.
+        if self.app_profile != CLOUDEDGE_PROFILE:
+            settings = asdict(self.app_profile)
+            # Older manual profiles used the default signaling version.
+            if self.app_profile.p2p_app_version == CLOUDEDGE_PROFILE.p2p_app_version:
+                settings.pop("p2p_app_version")
+            identity["app_profile"] = settings
+        return identity
 
     def _load_session_cache(self) -> Optional[Dict]:
         """Load session data from cache file.
@@ -1075,16 +1127,16 @@ class CloudEdgeClient:
         phone_code_bare = self.phone_code.lstrip("+")
         params = {
             "phoneType": PHONE_TYPE,
-            "sourceApp": SOURCE_APP,
-            "appVer": APP_VERSION,
-            "appVerCode": APP_VERSION_CODE,
+            "sourceApp": self.app_profile.source_app,
+            "appVer": self.app_profile.app_version,
+            "appVerCode": self.app_profile.app_version_code,
             "localTime": str(timestamp),
             "t": str(timestamp),
             "lngType": DEFAULT_LANGUAGE,
             "countryCode": self.country_code,
             "userAccount": encrypted_account,
             "phoneCode": phone_code_bare,
-            "partnerId": "8",
+            "partnerId": self.app_profile.partner_id,
             "nonce": query_nonce,
         }
 
@@ -1231,11 +1283,11 @@ class CloudEdgeClient:
         
         login_data = {
             "phoneType": PHONE_TYPE,
-            "sourceApp": SOURCE_APP,
-            "appVer": APP_VERSION,
+            "sourceApp": self.app_profile.source_app,
+            "appVer": self.app_profile.app_version,
             "iotType": IOT_TYPE,
             "equipmentNo": " ",
-            "appVerCode": APP_VERSION_CODE,
+            "appVerCode": self.app_profile.app_version_code,
             "localTime": timestamp,
             "password": encrypted_password,
             "t": timestamp,
@@ -1387,9 +1439,9 @@ class CloudEdgeClient:
             ts = int(time.time() * 1000)
 
             params = {
-                'appVer': APP_VERSION, 'appVerCode': APP_VERSION_CODE,
+                'appVer': self.app_profile.app_version, 'appVerCode': self.app_profile.app_version_code,
                 'lngType': DEFAULT_LANGUAGE, 'phoneType': PHONE_TYPE,
-                'sdkVer': SDK_VERSION, 'sourceApp': SOURCE_APP,
+                'sdkVer': SDK_VERSION, 'sourceApp': self.app_profile.source_app,
                 'countryCode': self.country_code,
                 'phoneCode': self.phone_code,
                 'iotType': IOT_TYPE,
@@ -1434,7 +1486,6 @@ class CloudEdgeClient:
                 # The MQTT broker authenticates with the *decrypted* access_id
                 # (not the raw "mearicloud" value from the login response).
                 # Key derivation: base64(userID + PARTNER_ID + TTID + expireTime)[:16]
-                PARTNER_ID = "8"
                 TTID = "a"
 
                 access_id = ""
@@ -1445,7 +1496,7 @@ class CloudEdgeClient:
 
                 if plat_sig and expire_time:
                     try:
-                        key_raw = f"{user_id}{PARTNER_ID}{TTID}{expire_time}"
+                        key_raw = f"{user_id}{self.app_profile.partner_id}{TTID}{expire_time}"
                         key16 = base64.b64encode(key_raw.encode()).decode().rstrip("=")[:16]
                         decrypted = self._aes_cbc_decrypt(plat_sig, key16)
                         info_b64 = decrypted.split("-")[0]
@@ -1554,12 +1605,12 @@ class CloudEdgeClient:
             raise AuthenticationError("Not authenticated")
             
         body = {
-            'appVer': APP_VERSION,
-            'appVerCode': APP_VERSION_CODE,
+            'appVer': self.app_profile.app_version,
+            'appVerCode': self.app_profile.app_version_code,
             'lngType': DEFAULT_LANGUAGE,
             'phoneType': PHONE_TYPE,
             'sdkVer': SDK_VERSION,
-            'sourceApp': SOURCE_APP,
+            'sourceApp': self.app_profile.source_app,
             'userID': self.session_data['userID'],
             'userToken': self.session_data['userToken']
         }
@@ -1590,10 +1641,10 @@ class CloudEdgeClient:
         nonce = int(time.time())
         
         params_str = (
-            f"appVer={APP_VERSION}&appVerCode={APP_VERSION_CODE}&"
+            f"appVer={self.app_profile.app_version}&appVerCode={self.app_profile.app_version_code}&"
             f"lngType={DEFAULT_LANGUAGE}&phoneType={PHONE_TYPE}&"
             f"signatureMethod=HMAC-SHA1&signatureNonce={nonce}&"
-            f"signatureVersion=1.0&sourceApp={SOURCE_APP}&timestamp={timestamp}&"
+            f"signatureVersion=1.0&sourceApp={self.app_profile.source_app}&timestamp={timestamp}&"
             f"userID={self.session_data['userID']}"
         )
         
@@ -1686,10 +1737,10 @@ class CloudEdgeClient:
         nonce = int(time.time())
         
         params_str = (
-            f"appVer={APP_VERSION}&appVerCode={APP_VERSION_CODE}&homeID={home_id}&"
+            f"appVer={self.app_profile.app_version}&appVerCode={self.app_profile.app_version_code}&homeID={home_id}&"
             f"lngType={DEFAULT_LANGUAGE}&phoneType={PHONE_TYPE}&"
             f"signatureMethod=HMAC-SHA1&signatureNonce={nonce}&"
-            f"signatureVersion=1.0&sourceApp={SOURCE_APP}&timestamp={timestamp}&"
+            f"signatureVersion=1.0&sourceApp={self.app_profile.source_app}&timestamp={timestamp}&"
             f"userID={self.session_data['userID']}"
         )
         
@@ -2133,6 +2184,21 @@ class CloudEdgeClient:
         except json.JSONDecodeError:
             raise CloudEdgeError("Failed to parse device status response")
 
+    def _signed_bell_wake_body(self, device_id: Union[int, str]) -> Dict[str, str]:
+        """Sign the app wake form with the session token, keeping it out of the body."""
+        ts = str(int(time.time() * 1000))
+        params = {
+            "appVer": self.app_profile.app_version, "appVerCode": self.app_profile.app_version_code,
+            "lngType": DEFAULT_LANGUAGE, "phoneType": PHONE_TYPE, "sourceApp": self.app_profile.source_app,
+            "countryCode": self.country_code, "phoneCode": self.phone_code,
+            "userID": str(self.session_data["userID"]), "deviceID": str(device_id),
+            "signatureMethod": "HMAC-SHA1", "signatureVersion": "1.0",
+            "signatureNonce": ts, "t": ts, "timestamp": self._generate_timestamp(),
+        }
+        content = "&".join(f"{key}={value}" for key, value in params.items())
+        params["signature"] = self._generate_api_signature(content, self.session_data["userToken"])
+        return params
+
     @_serialized
     def wake_device(
         self,
@@ -2145,7 +2211,7 @@ class CloudEdgeClient:
 
         1. **OpenAPI** ``/openapi/device/awaken`` — cloud-to-camera push via
            the IoT platform (requires OpenAPI credentials).
-        2. **REST** ``/v1/app/bell/remote/wake`` — legacy bell/doorbell wake
+        2. **REST** ``/v1/app/bell/remote/wake`` — signed bell/doorbell wake
            signal (requires *device_id*).
 
         Both methods are attempted; success is reported if at least one
@@ -2196,12 +2262,16 @@ class CloudEdgeClient:
         # Method 2 — /v1/app/bell/remote/wake (requires device_id)
         if device_id is not None:
             try:
-                device_body = self._generate_device_body({'deviceID': str(device_id)})
                 headers = {
                     "Accept": "*/*",
                     "Content-Type": "application/x-www-form-urlencoded",
                     "User-Agent": DEFAULT_HEADERS['User-Agent'],
                 }
+                # Use the same signed form for all sessions. The login uses
+                # CA_KEY even when a caller did not persist it in the cache.
+                ca_key = self.session_data.get("caKey") or CA_KEY
+                device_body = self._signed_bell_wake_body(device_id)
+                headers.update(self._generate_xca_headers(user_token=ca_key))
                 response = self._make_request(
                     'POST',
                     f"{self.BASE_URL}/v1/app/bell/remote/wake",
@@ -2209,7 +2279,7 @@ class CloudEdgeClient:
                     data=device_body,
                     timeout=DEFAULT_TIMEOUT,
                 )
-                if response.json().get('resultCode') in ('1001', '0'):
+                if str(response.json().get("resultCode")) in ("1001", "0"):
                     self._log(f"Bell wake sent for device_id={device_id}")
                     success = True
             except Exception as e:
