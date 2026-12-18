@@ -72,6 +72,10 @@ STREAM_TYPE_IFRAME = 0xFC
 STREAM_TYPE_PFRAME = 0xFD
 STREAM_TYPE_PHOTO = 0xFE
 
+# Stream ids in the media frame header
+STREAM_ID_LIVE = 1
+STREAM_ID_PLAYBACK = 2  # SD card playback
+
 # 3DES key for stream decryption
 STREAM_ENCRYPT_KEY = b"!mearicloud2.0!"
 _SIGNAL_STATUS_RETRY_WINDOW = 20.0
@@ -620,6 +624,41 @@ def decrypt_stream_frame(data: bytearray) -> bytearray:
     return data
 
 
+@dataclass(frozen=True)
+class StreamFrame:
+    """A media frame with the metadata from its header.
+
+    ``timestamp_ms`` is the camera's millisecond clock for the frame, so a
+    recording can be timed without depending on arrival times. ``stream_id``
+    tells live view (1) from SD card playback (2).
+    """
+
+    frame_type: int
+    data: bytes
+    timestamp_ms: int
+    stream_id: int
+
+
+def stream_frame_metadata(frame: bytes) -> tuple[int, int] | None:
+    """Return ``(stream_id, timestamp_ms)`` of a decrypted media frame.
+
+    I-frame headers have 8 more leading bytes than P-frame and audio headers;
+    the fields after them are laid out alike.
+    """
+    if len(frame) < 4 or frame[3] not in (
+        STREAM_TYPE_IFRAME,
+        STREAM_TYPE_PFRAME,
+        STREAM_TYPE_AUDIO,
+    ):
+        return None
+    shift = 8 if frame[3] == STREAM_TYPE_IFRAME else 0
+    if len(frame) < 0x2C + shift:
+        return None
+    stream_id = struct.unpack_from(">I", frame, 0x0C + shift)[0]
+    timestamp_ms = struct.unpack_from("<I", frame, 0x28 + shift)[0]
+    return stream_id, timestamp_ms
+
+
 def parse_stream_frame(data: bytes):
     if len(data) < 8:
         return None
@@ -853,6 +892,9 @@ class P2PStreamer:
       on_audio(data: bytes)  — raw G.711 µ-law audio payload
       on_login()             — called when VVP login succeeds
       on_disconnect()        — called when session ends
+      on_frame(frame)        — every media frame as a ``StreamFrame``, with
+                               its stream id and camera timestamp; SD card
+                               playback frames reach only this callback
       on_vvp_message(msg)    — VVP messages from the camera that answer no
                                ``send_vvp_command`` request
 
@@ -885,6 +927,7 @@ class P2PStreamer:
         on_audio: Callable[[bytes], None] | None = None,
         on_login: Callable[[], None] | None = None,
         on_disconnect: Callable[[], None] | None = None,
+        on_frame: Callable[[StreamFrame], None] | None = None,
         on_vvp_message: Callable[[VvpMessage], None] | None = None,
         remote: bool = False,
         video_id: int | None = None,
@@ -902,6 +945,7 @@ class P2PStreamer:
         self.on_audio = on_audio
         self.on_login = on_login
         self.on_disconnect = on_disconnect
+        self.on_frame = on_frame
         self.on_vvp_message = on_vvp_message
         self._remote = remote
         self._video_id_auto = video_id is None
@@ -1105,6 +1149,23 @@ class P2PStreamer:
             elif self.on_vvp_message:
                 self.on_vvp_message(message)
         return bool(messages)
+
+    def _deliver_frame(self, frame_type: int, frame: bytes, media: bytes) -> None:
+        """Hand a decrypted media frame to the callbacks.
+
+        Playback frames go only to ``on_frame``, so live view consumers of
+        ``on_video`` and ``on_audio`` never see a recording.
+        """
+        metadata = stream_frame_metadata(frame)
+        if metadata is None or metadata[0] != STREAM_ID_PLAYBACK:
+            if frame_type == STREAM_TYPE_AUDIO:
+                if self.on_audio:
+                    self.on_audio(media)
+            elif self.on_video:
+                self.on_video(media)
+        if self.on_frame and metadata is not None:
+            stream_id, timestamp_ms = metadata
+            self.on_frame(StreamFrame(frame_type, media, timestamp_ms, stream_id))
 
     def _media_idle_since(self, last_video_time: float | None, start: float) -> float:
         """When media last flowed, counting pause, resume and paused commands.
@@ -1773,12 +1834,10 @@ class P2PStreamer:
                     stream_video_count += 1
                     stream_total_bytes += len(media_data)
                     last_video_time = time.monotonic()
-                    if self.on_video:
-                        self.on_video(media_data)
+                    self._deliver_frame(ftype, decrypted, media_data)
                     return True
                 elif ftype == STREAM_TYPE_AUDIO:
-                    if self.on_audio:
-                        self.on_audio(media_data)
+                    self._deliver_frame(ftype, decrypted, media_data)
                     return True
             return True
 
@@ -2298,12 +2357,10 @@ class P2PStreamer:
                         video_frame_count += 1
                         total_bytes += len(media_data)
                         last_video_time = time.monotonic()
-                        if self.on_video:
-                            self.on_video(media_data)
+                        self._deliver_frame(ftype, decrypted, media_data)
                         return True
                     elif ftype == STREAM_TYPE_AUDIO:
-                        if self.on_audio:
-                            self.on_audio(media_data)
+                        self._deliver_frame(ftype, decrypted, media_data)
                         return True
             return True
 
