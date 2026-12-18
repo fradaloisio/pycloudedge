@@ -360,8 +360,15 @@ def _run_continuation(monkeypatch, confirmed_peer, duration=70.0):
     monkeypatch.setattr(p2p_streamer, "_recv_udp_batch", receive_batch)
     kcp = KcpTunnel(lambda data: turn.sent.append((clock[0], CAMERA, data)))
     kcp.next_recv_sn = 1
+    streamer._active_vvp_session = {
+        "kcp": kcp,
+        "host_key": HOST_KEY,
+        "licence_id": None,
+        "video_id": 0,
+        "next_sequence": 1,
+    }
     streamer._receive_stream(
-        turn, kcp, "", HOST_KEY, None, 1, 1, 1, 0, START,
+        turn, kcp, "", HOST_KEY, None, 1, 1, 0, START,
         confirmed_peer=confirmed_peer,
         keepalive=_SessionKeepalive(sig, registered_at=START, heartbeat_interval=30),
     )

@@ -813,16 +813,19 @@ class P2PStreamer:
         """Request the streaming loop to stop (thread-safe)."""
         self._running = False
 
-    def _remember_vvp_sequence(self, next_sequence: int) -> None:
-        if self._active_vvp_session is not None:
-            self._active_vvp_session["next_sequence"] = next_sequence
+    def _next_vvp_sequence(self) -> int:
+        """Allocate the next sequence number of the active VVP session."""
+        session = self._active_vvp_session
+        sequence = session["next_sequence"]
+        session["next_sequence"] = sequence + 1
+        return sequence
 
     def _send_active_vvp_command(self, command: int) -> bool:
         """Send a VVP command on the current KCP session, if one exists."""
         session = self._active_vvp_session
         if not session:
             return False
-        sequence = session["next_sequence"]
+        sequence = self._next_vvp_sequence()
         packet = build_vvp_packet(
             cmd=command,
             seq=sequence,
@@ -836,7 +839,6 @@ class P2PStreamer:
         except Exception as exc:
             _LOGGER.debug("Could not send VVP command 0x%04x: %s", command, exc)
             return False
-        session["next_sequence"] = sequence + 1
         return True
 
     def _restart_active_vvp_stream(self) -> bool:
@@ -1432,25 +1434,23 @@ class P2PStreamer:
 
         # VVP login
         licence_id = self._get_vvp_licence_id()
-        vvp_seq = 0
-        vvp_login = build_vvp_packet(
-            cmd=VVP_CMD_START_LIVE,
-            seq=vvp_seq,
-            host_key=host_key,
-            param=8,
-            video_id=self._video_id,
-            licence_id=licence_id,
-        )
-        vvp_seq += 1
-        kcp.send_handshake()
-        kcp.send_iva_data(vvp_login)
         self._active_vvp_session = {
             "kcp": kcp,
             "host_key": host_key,
             "licence_id": licence_id,
             "video_id": self._video_id,
-            "next_sequence": vvp_seq,
+            "next_sequence": 0,
         }
+        vvp_login = build_vvp_packet(
+            cmd=VVP_CMD_START_LIVE,
+            seq=self._next_vvp_sequence(),
+            host_key=host_key,
+            param=8,
+            video_id=self._video_id,
+            licence_id=licence_id,
+        )
+        kcp.send_handshake()
+        kcp.send_iva_data(vvp_login)
 
         # State
         ice_deadline = time.monotonic() + 30
@@ -1577,8 +1577,6 @@ class P2PStreamer:
                 and now - last_stream_restart_time > _VIDEO_STALL_RESTART_INTERVAL
             ):
                 restarted = self._restart_active_vvp_stream()
-                if self._active_vvp_session is not None:
-                    vvp_seq = self._active_vvp_session["next_sequence"]
                 if restarted:
                     last_stream_restart_time = now
                     _LOGGER.info(
@@ -1608,14 +1606,12 @@ class P2PStreamer:
             if login_ok and now >= heartbeat_at:
                 hb = build_vvp_packet(
                     cmd=VVP_CMD_HEARTBEAT,
-                    seq=vvp_seq,
+                    seq=self._next_vvp_sequence(),
                     host_key=host_key,
                     param=8,
                     licence_id=licence_id,
                 )
                 kcp.send_iva_data(hb)
-                vvp_seq += 1
-                self._remember_vvp_sequence(vvp_seq)
                 heartbeat_at = now + 10
 
             if login_ok and now >= iva_heartbeat_at:
@@ -1851,14 +1847,12 @@ class P2PStreamer:
                                     self.on_login()
                                 hb = build_vvp_packet(
                                     cmd=VVP_CMD_HEARTBEAT,
-                                    seq=vvp_seq,
+                                    seq=self._next_vvp_sequence(),
                                     host_key=host_key,
                                     param=8,
                                     licence_id=licence_id,
                                 )
                                 kcp.send_iva_data(hb)
-                                vvp_seq += 1
-                                self._remember_vvp_sequence(vvp_seq)
                             ice_deadline = max(ice_deadline, time.monotonic() + 30)
                             _handle_stream_payload(payload)
                         _drain_kcp_queue()
@@ -1932,7 +1926,6 @@ class P2PStreamer:
             ice_pwd,
             host_key,
             licence_id,
-            vvp_seq,
             stream_frame_count,
             stream_video_count,
             stream_total_bytes,
@@ -1958,7 +1951,6 @@ class P2PStreamer:
         ice_pwd,
         host_key,
         licence_id,
-        vvp_seq_start,
         frame_count_start,
         video_count_start,
         bytes_start,
@@ -1992,7 +1984,6 @@ class P2PStreamer:
         last_skip_time = 0.0
         if last_stream_restart_time is None:
             last_stream_restart_time = 0.0
-        vvp_seq = vvp_seq_start
         last_heartbeat = time.monotonic()
         last_iva_heartbeat = time.monotonic()
         if turn_renewal_at is None:
@@ -2049,14 +2040,12 @@ class P2PStreamer:
         if host_key:
             hb = build_vvp_packet(
                 cmd=VVP_CMD_HEARTBEAT,
-                seq=vvp_seq,
+                seq=self._next_vvp_sequence(),
                 host_key=host_key,
                 param=8,
                 licence_id=licence_id,
             )
             kcp.send_iva_data(hb)
-            vvp_seq += 1
-            self._remember_vvp_sequence(vvp_seq)
 
         _recv_buf: deque = deque()
         timeout_count = 0
@@ -2089,7 +2078,6 @@ class P2PStreamer:
             ):
                 if self._restart_active_vvp_stream():
                     last_stream_restart_time = now
-                    vvp_seq = self._active_vvp_session["next_sequence"]
             if now >= retransmit_at:
                 kcp.retransmit_unacked()
                 retransmit_at = now + _KCP_RETRANSMIT_INTERVAL
@@ -2123,14 +2111,12 @@ class P2PStreamer:
                     if host_key and now - last_heartbeat >= 10:
                         hb = build_vvp_packet(
                             cmd=VVP_CMD_HEARTBEAT,
-                            seq=vvp_seq,
+                            seq=self._next_vvp_sequence(),
                             host_key=host_key,
                             param=8,
                             licence_id=licence_id,
                         )
                         kcp.send_iva_data(hb)
-                        vvp_seq += 1
-                        self._remember_vvp_sequence(vvp_seq)
                         last_heartbeat = now
                     if now - last_iva_heartbeat >= 3:
                         kcp.send_handshake()
@@ -2254,14 +2240,12 @@ class P2PStreamer:
             if host_key and now - last_heartbeat >= 10:
                 hb = build_vvp_packet(
                     cmd=VVP_CMD_HEARTBEAT,
-                    seq=vvp_seq,
+                    seq=self._next_vvp_sequence(),
                     host_key=host_key,
                     param=8,
                     licence_id=licence_id,
                 )
                 kcp.send_iva_data(hb)
-                vvp_seq += 1
-                self._remember_vvp_sequence(vvp_seq)
                 last_heartbeat = now
             if now - last_iva_heartbeat >= 3:
                 kcp.send_handshake()

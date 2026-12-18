@@ -151,8 +151,8 @@ class ScriptedTurn:
     def send_to_peer(self, ip, port, data):
         self.sent.append((self.now[0] - START, "relay", (ip, port), data))
 
-    def vvp_commands(self):
-        """First transmission time of each VVP command we sent over KCP."""
+    def vvp_messages(self):
+        """(time, sequence, command) of each VVP message we sent over KCP."""
         first = {}
         for at, _, _, data in self.sent:
             for segment in parse_kcp_segments(data) or []:
@@ -160,12 +160,16 @@ class ScriptedTurn:
                 if (
                     segment["cmd"] == 81
                     and segment["sn"] not in first
-                    and len(payload) >= 80
+                    and len(payload) >= 72
                     and struct.unpack_from("<H", payload, 0x0E)[0] == 0x7010
                 ):
-                    command = struct.unpack_from(">I", payload, 20 + 0x0C)[0]
-                    first[segment["sn"]] = (at, command)
+                    sequence, command = struct.unpack_from(">II", payload, 20 + 0x08)
+                    first[segment["sn"]] = (at, sequence, command)
         return [first[sn] for sn in sorted(first)]
+
+    def vvp_commands(self):
+        """First transmission time of each VVP command we sent over KCP."""
+        return [(at, command) for at, _, command in self.vvp_messages()]
 
     def restarts(self):
         commands = self.vvp_commands()
@@ -247,8 +251,8 @@ def loop(monkeypatch):
             "next_sequence": 1,
         }
         receive_stream(
-            streamer, turn, kcp, "", HOST_KEY, None, 1, video_count, video_count,
-            0, START,
+            streamer, turn, kcp, "", HOST_KEY, None, video_count, video_count, 0,
+            START,
         )
         return now[0] - START
 
@@ -408,6 +412,25 @@ def test_stalled_video_is_restarted_then_the_session_ends_at_35s(loop, receiver)
         restarts, restarts[1:]
     ))
     assert ended - last_frame == pytest.approx(35.0, abs=0.6)
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_vvp_sequence_numbers_count_on_across_restarts(loop, receiver):
+    # Login, heartbeats and the STOP/START restarts of a stall all take their
+    # number from the session counter: none is used twice.
+    if receiver == "connection":
+        loop.connection(_video_then(10.0, _kcp_alive_without_video), duration=60.0)
+    else:
+        camera = Camera()
+        camera.sn = 1
+        loop.continuation(
+            lambda t: _kcp_alive_without_video(camera, t), duration=60.0
+        )
+
+    sequences = [sequence for _, sequence, _ in loop.turn.vvp_messages()]
+    assert len(loop.turn.restarts()) >= 2
+    first = 0 if receiver == "connection" else 1
+    assert sequences == list(range(first, first + len(sequences)))
 
 
 @pytest.mark.parametrize("receiver", ["connection", "continuation"])

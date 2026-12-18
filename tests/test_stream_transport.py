@@ -157,7 +157,7 @@ def media_session(monkeypatch):
             # heartbeat whose acknowledgement was lost.
             for _ in range(3):
                 kcp.send_iva_data(b"heartbeat")
-            streamer._receive_stream(turn, kcp, "", "", None, 1, 0, 0, 0, 100.0)
+            streamer._receive_stream(turn, kcp, "", "", None, 0, 0, 0, 100.0)
         else:
             streamer._stream_with_turn(
                 ScriptedSignaling(), turn, "device-uuid", streamer._host_key,
