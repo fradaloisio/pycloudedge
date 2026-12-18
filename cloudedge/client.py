@@ -365,6 +365,7 @@ class CloudEdgeClient:
         keepalive: Optional[bool] = None,
         on_frame=None,
         on_vvp_message=None,
+        video_password: Optional[str] = None,
     ):
         """Create a native P2P streamer for a CloudEdge camera device.
 
@@ -379,6 +380,9 @@ class CloudEdgeClient:
         ``on_frame`` receives every media frame with its stream id and camera
         timestamp, ``on_vvp_message`` the camera's VVP messages that answer
         no ``send_vvp_command`` request.
+
+        ``video_password`` is the camera's video password, if one is set in
+        the app; without it such a camera does not answer the VVP login.
         """
         from .p2p.p2p_streamer import P2PStreamer
 
@@ -395,6 +399,7 @@ class CloudEdgeClient:
             keepalive=keepalive,
             on_frame=on_frame,
             on_vvp_message=on_vvp_message,
+            video_password=video_password,
         )
 
     def refresh_streaming_metadata(self, device: Dict[str, Any]) -> Dict[str, Any]:

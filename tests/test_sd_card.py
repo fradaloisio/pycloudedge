@@ -43,6 +43,7 @@ class FakeStreamer:
         self.replies = list(replies)
         self.commands = []
         self.live_paused = False
+        self.video_password = None
         self.closed = False
 
     def send_vvp_command(self, command, payload=b"", reply_command=None):
@@ -185,3 +186,13 @@ def test_playback_without_a_session_raises_sd_card_error():
 
     with pytest.raises(SdCardError):
         SdCard(streamer, HOST_KEY).start_playback(datetime(2026, 12, 17, 7, 38, 4))
+
+
+def test_with_a_video_password_the_web_server_takes_it_before_the_host_key():
+    streamer = FakeStreamer(http_reply(500, ""))
+    streamer.video_password = "secret!"
+
+    SdCard(streamer, HOST_KEY).recordings(date(2026, 12, 18))
+
+    expected = base64.b64encode(b"admin:secret!" + HOST_KEY.encode())
+    assert b"Authorization: Basic " + expected in streamer.commands[0][1]

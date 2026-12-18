@@ -541,6 +541,7 @@ def build_vvp_command(
     host_key: str,
     payload: bytes = b"",
     licence_id: str | None = None,
+    auth_flag: int = 0,
 ) -> bytes:
     """Build a VVP command that carries a free-form payload.
 
@@ -550,7 +551,9 @@ def build_vvp_command(
     """
     header = bytearray(VVP_COMMAND_HEADER_SIZE)
     struct.pack_into(">IIII", header, 0x00, VVP_MAGIC, 1, seq, cmd)
-    auth = build_vvp_auth_md5(host_key, seq, cmd, len(payload), licence_id)
+    auth = build_vvp_auth_md5(
+        host_key, seq, cmd, len(payload), licence_id, auth_flag
+    )
     header[0x10:0x30] = auth.encode("ascii")
     struct.pack_into(">I", header, 0x30, len(payload))
     return bytes(header) + payload
@@ -910,6 +913,10 @@ class P2PStreamer:
     cameras stream the same live window without it. Enabling it turns the light
     on and then forces it off, overwriting the user's own light setting.
 
+    ``video_password`` is the video password set for the camera in the app.
+    The camera then accepts only commands signed with it; without the right
+    password it acknowledges the login's KCP segment and never answers.
+
     ``keepalive`` sends the session keepalives of the vendor app: the msgsvr
     registration heartbeat (cmd 0xC9, every register-reply ``hb`` seconds),
     a routed webrtcsvr hello about every 21 s and, after ICE nomination, a
@@ -934,12 +941,14 @@ class P2PStreamer:
         video_id: int | None = None,
         manage_stream_switch: bool = False,
         keepalive: bool | None = None,
+        video_password: str | None = None,
     ) -> None:
         self._api = api
         self._device = device
         self._sn_num = device.get("serial_number", "")
         self._device_uuid = device.get("device_uuid") or format_sn(self._sn_num)
         self._host_key = device.get("host_key", "")
+        self._video_password = video_password or None
         self._dev_name = device.get("name", "Camera")
 
         self.on_video = on_video
@@ -987,6 +996,25 @@ class P2PStreamer:
         """Request the streaming loop to stop (thread-safe)."""
         self._running = False
 
+    @property
+    def video_password(self) -> str | None:
+        """The camera's video password, or None when it has none."""
+        return self._video_password
+
+    def _vvp_key(self) -> str:
+        """The key that signs VVP commands.
+
+        With a video password set in the app, the camera only accepts
+        commands signed with the password followed by the full host key.
+        """
+        if self._video_password:
+            return self._video_password + self._host_key
+        return self._host_key
+
+    def _vvp_auth_flag(self) -> int:
+        """1 signs with the whole key instead of its first 16 characters."""
+        return 1 if self._video_password else 0
+
     def _next_vvp_sequence(self) -> int:
         """Allocate the next sequence number of the active VVP session."""
         session = self._active_vvp_session
@@ -1007,6 +1035,7 @@ class P2PStreamer:
             param=8,
             video_id=session["video_id"],
             licence_id=session["licence_id"],
+            auth_flag=self._vvp_auth_flag(),
         )
         try:
             session["kcp"].send_iva_data(packet)
@@ -1126,6 +1155,7 @@ class P2PStreamer:
                 session["host_key"],
                 request.payload,
                 session["licence_id"],
+                self._vvp_auth_flag(),
             )
             session["kcp"].send_iva_data(packet)
             if paused:
@@ -1408,7 +1438,7 @@ class P2PStreamer:
         """Internal: full P2P pipeline. Returns (video_count, bytes)."""
         api = self._api
         device_uuid = self._device_uuid
-        host_key = self._host_key
+        host_key = self._vvp_key()
         sn_num = self._sn_num
         remote = self._remote
 
@@ -1780,6 +1810,7 @@ class P2PStreamer:
             param=8,
             video_id=self._video_id,
             licence_id=licence_id,
+            auth_flag=self._vvp_auth_flag(),
         )
         kcp.send_handshake()
         kcp.send_iva_data(vvp_login)
@@ -1946,6 +1977,7 @@ class P2PStreamer:
                     host_key=host_key,
                     param=8,
                     licence_id=licence_id,
+                    auth_flag=self._vvp_auth_flag(),
                 )
                 kcp.send_iva_data(hb)
                 heartbeat_at = now + 10
@@ -2187,6 +2219,7 @@ class P2PStreamer:
                                     host_key=host_key,
                                     param=8,
                                     licence_id=licence_id,
+                                    auth_flag=self._vvp_auth_flag(),
                                 )
                                 kcp.send_iva_data(hb)
                             ice_deadline = max(ice_deadline, time.monotonic() + 30)
@@ -2380,6 +2413,7 @@ class P2PStreamer:
                 host_key=host_key,
                 param=8,
                 licence_id=licence_id,
+                auth_flag=self._vvp_auth_flag(),
             )
             kcp.send_iva_data(hb)
 
@@ -2455,6 +2489,7 @@ class P2PStreamer:
                             host_key=host_key,
                             param=8,
                             licence_id=licence_id,
+                            auth_flag=self._vvp_auth_flag(),
                         )
                         kcp.send_iva_data(hb)
                         last_heartbeat = now
@@ -2584,6 +2619,7 @@ class P2PStreamer:
                     host_key=host_key,
                     param=8,
                     licence_id=licence_id,
+                    auth_flag=self._vvp_auth_flag(),
                 )
                 kcp.send_iva_data(hb)
                 last_heartbeat = now

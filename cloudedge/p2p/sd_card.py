@@ -73,7 +73,7 @@ class Recording:
         return self.end - self.start
 
 
-def build_http_request(path: str, fields: dict[str, Any], host_key: str) -> bytes:
+def build_http_request(path: str, fields: dict[str, Any], password: str) -> bytes:
     """Build the tunnelled HTTP request as the vendor app sends it."""
     url = f"http://127.0.0.1{path}"
     # The app escapes "/" in its JSON; keep the body byte-identical.
@@ -84,7 +84,7 @@ def build_http_request(path: str, fields: dict[str, Any], host_key: str) -> byte
         .replace("/", "\\/")
         .encode()
     )
-    auth = base64.b64encode(f"admin:{host_key}".encode()).decode()
+    auth = base64.b64encode(f"admin:{password}".encode()).decode()
     head = (
         f"POST {path} HTTP/1.0\r\n"
         "Host: 127.0.0.1\r\n"
@@ -171,7 +171,8 @@ class SdCard:
     """Lists and plays SD card recordings through a running ``P2PStreamer``.
 
     Blocking: call from a thread other than the streamer's. ``host_key`` is
-    the device's ``host_key``, the password of the camera's web server.
+    the device's ``host_key``; the camera's web server takes it as password,
+    after the streamer's video password if one is set.
     Raises SdCardError when the camera does not answer or no session is open.
     """
 
@@ -236,10 +237,13 @@ class SdCard:
             VVP_CMD_PLAYBACK, build_playback_command(PLAYBACK_STOP), None, "stop"
         )
 
+    def _password(self) -> str:
+        return (self._streamer.video_password or "") + self._host_key
+
     def _http(self, path: str, fields: dict[str, Any]) -> tuple[int | None, Any]:
         reply = self._command(
             VVP_CMD_HTTP,
-            build_http_request(path, fields, self._host_key),
+            build_http_request(path, fields, self._password()),
             VVP_CMD_HTTP_REPLY,
             path,
         )

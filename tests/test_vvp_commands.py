@@ -1,5 +1,6 @@
 """VVP commands sent from other threads and the routing of their replies."""
 
+import hashlib
 import struct
 from types import SimpleNamespace
 
@@ -237,6 +238,46 @@ def test_commands_keep_a_paused_session_alive():
     assert streamer._media_idle_since(last_video_time=5.0, start=0.0) == 30.0
     streamer.resume_live()
     streamer._send_vvp_commands(now=40.0)
-    assert streamer._media_idle_since(last_video_time=5.0, start=0.0) == 40.0, (
-        "live view gets its time from the resume on"
+    assert (
+        streamer._media_idle_since(last_video_time=5.0, start=0.0) == 40.0
+    ), "live view gets its time from the resume on"
+
+
+# ----------------------------------------------------------------------
+# Video password
+# ----------------------------------------------------------------------
+
+
+def _token(secret, sequence, command, param):
+    text = f"admin|{secret}|{VVP_MAGIC}|{sequence}|{command}|{param}|meari.p2p.ppcs"
+    return hashlib.md5(f"{text}|{LICENCE_ID}".encode()).hexdigest().encode()
+
+
+def test_without_a_video_password_commands_are_signed_with_the_host_key():
+    streamer, kcp = _streamer()
+    streamer.send_vvp_command(0x8000, b"query")
+    streamer._send_vvp_commands(now=10.0)
+
+    assert kcp.sent[0][0x10:0x30] == _token(HOST_KEY[:16], 4, 0x8000, 5)
+
+
+def test_a_video_password_signs_every_command_with_password_and_host_key():
+    # As the vendor app does once the password is entered: password followed
+    # by the whole host key, not only its first 16 characters.
+    streamer = P2PStreamer(
+        SimpleNamespace(session_data={"userID": "1"}, country_code="IT"),
+        {"serial_number": "ppsl0123456789", "host_key": HOST_KEY},
+        video_password="secret!",
     )
+    kcp = RecordingKcp()
+    session = _session(kcp)
+    session["host_key"] = streamer._vvp_key()
+    streamer._open_vvp_session(session)
+
+    streamer.send_vvp_command(0x8000, b"query")
+    streamer.pause_live()
+    streamer._send_vvp_commands(now=10.0)
+
+    secret = "secret!" + HOST_KEY
+    assert kcp.sent[0][0x10:0x30] == _token(secret, 4, VVP_CMD_STOP, 8)
+    assert kcp.sent[1][0x10:0x30] == _token(secret, 5, 0x8000, 5)
