@@ -225,6 +225,9 @@ class KcpTunnel:
         # safety-net gap skip is used, discard through the next frg=0 boundary
         # instead of delivering a truncated media frame.
         self._discard_until_message_end = False
+        # The segment delivery waits for, and since when (see gap_age).
+        self._gap_sn = None
+        self._gap_since = 0.0
         # frg of the last fragment appended to recv_frag_buf.
         self._last_frg = None
 
@@ -351,6 +354,25 @@ class KcpTunnel:
         Each received PUSH is ACKed exactly once by flush_acks().
         """
         return False
+
+    def gap_age(self, now):
+        """Return how long delivery has waited for the same missing segment.
+
+        0 when no segment is missing. Retransmissions normally fill a gap
+        within a second, so only an old gap is worth skipping: a fresh one
+        may hold a command reply while no video flows.
+        """
+        missing = None
+        if (
+            self.next_recv_sn >= 0
+            and self.recv_buf
+            and self.next_recv_sn not in self.recv_buf
+        ):
+            missing = self.next_recv_sn
+        if missing != self._gap_sn:
+            self._gap_sn = missing
+            self._gap_since = now
+        return 0.0 if missing is None else now - self._gap_since
 
     def skip_gap(self):
         """Skip past ALL persistent gaps to unblock delivery.

@@ -207,3 +207,16 @@ def test_abandoned_fragmented_message_is_not_spliced_into_the_next_one():
         while (message := tunnel.poll_data()) is not None:
             delivered.append(message)
     assert delivered == [b"next-frame", b"single"]
+
+
+def test_gap_age_counts_from_when_the_same_segment_went_missing():
+    tunnel = KcpTunnel(lambda data: None)
+    tunnel.process_input(_pack_kcp_push(0, b"a"))
+    assert tunnel.gap_age(10.0) == 0.0
+
+    tunnel.process_input(_pack_kcp_push(2, b"c"))
+    assert tunnel.gap_age(11.0) == 0.0
+    assert tunnel.gap_age(14.5) == 3.5
+
+    tunnel.process_input(_pack_kcp_push(1, b"b"))
+    assert tunnel.gap_age(15.0) == 0.0

@@ -560,6 +560,44 @@ def test_a_paused_session_without_commands_ends_35s_after_the_pause(loop, receiv
     assert ended - _sent(loop, VVP_STOP)[-1] == pytest.approx(35.0, abs=0.6)
 
 
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_a_fresh_hole_after_a_video_pause_waits_for_its_segment(loop, receiver):
+    # Live view is paused (no video for 10 s) when two command replies come
+    # in reverse order. The first one must not be skipped: the camera
+    # retransmits it a second later.
+    camera = Camera()
+    messages = []
+    loop.streamer.on_vvp_message = messages.append
+    first = build_vvp_command(0x8001, 5, HOST_KEY, b'{"http_code":200}')
+    second = build_vvp_command(0x8001, 6, HOST_KEY, b'{"http_code":200}')
+    state = {}
+
+    def script(t):
+        if camera.sn == 0 and receiver == "connection":
+            return [camera.login()]
+        if t < 10.0:
+            return [camera.send(video_frame())]
+        if t >= 20.0 and "held" not in state:
+            state["held"] = camera.sn
+            camera.sn += 1
+            return [camera.send(second)]
+        if t >= 21.0 and "late" not in state:
+            state["late"] = True
+            following, camera.sn = camera.sn, state["held"]
+            datagram = camera.send(first)
+            camera.sn = following
+            return [datagram]
+        return camera.keepalive_only(t)
+
+    if receiver == "connection":
+        loop.connection(script, duration=25.0)
+    else:
+        camera.sn = 1
+        loop.continuation(script, duration=25.0)
+
+    assert [message.sequence for message in messages] == [5, 6]
+
+
 def test_ice_checks_are_resent_every_2s_until_login(loop):
     camera = Camera()
 

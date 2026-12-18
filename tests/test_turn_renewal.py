@@ -395,6 +395,9 @@ class FakeKcp:
     def retransmit_unacked(self):
         return None
 
+    def gap_age(self, now):
+        return 0.0
+
     def skip_gap(self):
         return False
 

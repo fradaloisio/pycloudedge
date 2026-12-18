@@ -1868,7 +1868,7 @@ class P2PStreamer:
             # camera's ikcp a bogus RTT sample and inflate its RTO.
             if (
                 login_ok
-                and now - video_idle_since > _KCP_GAP_SKIP_DELAY
+                and kcp.gap_age(now) > _KCP_GAP_SKIP_DELAY
                 and now - last_skip_time > _KCP_GAP_SKIP_DELAY
                 and kcp.skip_gap()
             ):
@@ -2363,7 +2363,7 @@ class P2PStreamer:
                 kcp.retransmit_unacked()
                 retransmit_at = now + _KCP_RETRANSMIT_INTERVAL
             if (
-                now - video_idle_since > _KCP_GAP_SKIP_DELAY
+                kcp.gap_age(now) > _KCP_GAP_SKIP_DELAY
                 and now - last_skip_time > _KCP_GAP_SKIP_DELAY
                 and kcp.skip_gap()
             ):
