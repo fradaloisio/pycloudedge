@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- List and play SD card recordings over the running P2P session: `SdCard`
+  queries the days and recordings through the camera's HTTP tunnel (0x8000)
+  and starts, seeks and stops playback (0x131A). A day without recordings
+  returns an empty list.
+- `P2PStreamer.send_vvp_command()` queues a VVP command from any thread and
+  matches the camera's reply by sequence number. `pause_live()` and
+  `resume_live()` switch live view off and on without ending the session.
+- New `on_frame` callback: every media frame as a `StreamFrame` with its
+  stream id (1 live view, 2 playback) and the camera's millisecond timestamp.
+  Playback frames do not reach `on_video` or `on_audio`. `on_vvp_message`
+  receives the other VVP messages from the camera.
+- Heartbeats take their sequence number from the session counter, so commands
+  sent from other threads cannot collide with them.
+- A missing KCP segment is skipped only after it has been missing for 5 s.
+  Before, a fresh gap was skipped whenever no video had flowed for 5 s, which
+  lost command replies while live view was paused.
+
 ## 0.3.0
 
 - Add the Cococam account preset from [PR #6](https://github.com/fradaloisio/pycloudedge/pull/6) including its P2P registration version.

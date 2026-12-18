@@ -899,8 +899,9 @@ class P2PStreamer:
                                ``send_vvp_command`` request
 
     ``send_vvp_command`` sends a command from another thread and returns a
-    request to wait on for the camera's reply. ``pause_live`` stops live view
-    without ending the session.
+    request to wait on for the camera's reply; :class:`~cloudedge.p2p.SdCard`
+    uses it for the SD card queries. ``pause_live`` stops live view without
+    ending the session.
 
     ``manage_stream_switch`` (default ``False``) is a legacy opt-in that writes
     IoT parameter 167 (``FRONT_LIGHT_SWITCH``, the camera's front light /
