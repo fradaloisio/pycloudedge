@@ -188,6 +188,9 @@ if recordings:
 - `send_vvp_command()` queues any VVP command from another thread. The
   session loop sends it with the session's next sequence number, and
   `wait()` returns the reply the camera sends with the same number.
+- A camera with a video password (set in the app) needs it:
+  `client.create_streamer(device, video_password="...")`. Without it the
+  camera does not answer the login, and `SdCard` uses it as well.
 - While live view is paused (`pause_live()`), the session does not restart
   it and stays open as long as commands keep coming, up to the usual stall
   timeout after the last one.

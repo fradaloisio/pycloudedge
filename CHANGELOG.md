@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Support cameras with a video password: pass it as `video_password` to
+  `create_streamer()`. The camera then accepts only commands signed with the
+  password followed by the full host key, and its web server (SD card
+  queries) takes the same password. Without it such a camera never answers
+  the VVP login.
 - List and play SD card recordings over the running P2P session: `SdCard`
   queries the days and recordings through the camera's HTTP tunnel (0x8000)
   and starts, seeks and stops playback (0x131A). A day without recordings
