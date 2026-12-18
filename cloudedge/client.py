@@ -363,6 +363,7 @@ class CloudEdgeClient:
         video_id: Optional[int] = None,
         manage_stream_switch: bool = False,
         keepalive: Optional[bool] = None,
+        on_vvp_message=None,
     ):
         """Create a native P2P streamer for a CloudEdge camera device.
 
@@ -373,6 +374,9 @@ class CloudEdgeClient:
         (see :class:`~cloudedge.p2p.p2p_streamer.P2PStreamer`). ``None``
         leaves them on unless the ``CLOUDEDGE_P2P_KEEPALIVE`` environment
         variable is ``0``/``false``/``no``/``off``.
+
+        ``on_vvp_message`` receives the camera's VVP messages that answer no
+        ``send_vvp_command`` request.
         """
         from .p2p.p2p_streamer import P2PStreamer
 
@@ -387,6 +391,7 @@ class CloudEdgeClient:
             video_id=video_id,
             manage_stream_switch=manage_stream_switch,
             keepalive=keepalive,
+            on_vvp_message=on_vvp_message,
         )
 
     def refresh_streaming_metadata(self, device: Dict[str, Any]) -> Dict[str, Any]:
