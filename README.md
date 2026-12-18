@@ -159,6 +159,12 @@ camera's HTTP tunnel and controls playback; the frames arrive at `on_frame`
 with stream id 2 and the camera's millisecond timestamp. Live view and SD card
 queries share one session, so a camera never needs a second one.
 
+> **Security warning** — Listing recordings sends the camera's full host key
+> in an HTTP Basic header inside the P2P tunnel. Anyone who can read the UDP
+> payload, including a TURN relay, can recover this key. The loopback address
+> refers to the camera's internal HTTP server. Even with `remote=False`, the
+> session can use a relay. Only query the SD card over paths you trust.
+
 ```python
 from datetime import date
 from cloudedge.p2p import SdCard
