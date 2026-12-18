@@ -243,7 +243,10 @@ class SdCard:
             VVP_CMD_HTTP_REPLY,
             path,
         )
-        return parse_http_reply(reply.payload)
+        code, result = parse_http_reply(reply.payload)
+        if code == 200 and not isinstance(result, list):
+            raise SdCardError(f"{path} returned an invalid recording list")
+        return code, result
 
     def _playback(self, sub_command: int, when: datetime | None = None) -> None:
         self._command(

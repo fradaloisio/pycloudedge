@@ -121,6 +121,16 @@ def test_recordings_are_sorted_and_may_run_past_midnight():
 # ----------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("result", ["1", "{}", '"error"'])
+def test_unexpected_search_result_raises_sd_card_error(result):
+    streamer = FakeStreamer(http_reply(200, result), http_reply(200, result))
+    card = SdCard(streamer, HOST_KEY)
+    with pytest.raises(SdCardError):
+        card.recording_days(2026, 12)
+    with pytest.raises(SdCardError):
+        card.recordings(date(2026, 12, 16))
+
+
 def test_recording_days_of_a_month():
     streamer = FakeStreamer(http_reply(200, "[1,0,1" + ",0" * 28 + "]"))
 

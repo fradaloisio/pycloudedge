@@ -569,8 +569,8 @@ def parse_vvp_messages(data: bytes) -> list[VvpMessage]:
     """Split a received KCP message into the VVP messages it carries.
 
     Returns an empty list for anything else, such as media frames. HTTP
-    tunnel replies (0x8001) carry a length of 0: their payload runs to the
-    end of the message.
+    tunnel replies (0x8001) may carry a length of 0, in which case their
+    payload runs to the end of the message.
     """
     messages = []
     offset = 0
@@ -582,8 +582,12 @@ def parse_vvp_messages(data: bytes) -> list[VvpMessage]:
         length = struct.unpack_from(">I", data, offset + 0x30)[0]
         start = offset + VVP_COMMAND_HEADER_SIZE
         end = start + length
-        if length == 0 or end > len(data):
+        if length == 0 and cmd == 0x8001:
+            # Some HTTP tunnel replies omit their length.
             end = len(data)
+        elif end > len(data):
+            # A partial ACK must not satisfy a pending playback request.
+            break
         messages.append(VvpMessage(cmd, seq, bytes(data[start:end])))
         offset = end
     return messages

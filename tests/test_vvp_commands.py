@@ -82,6 +82,23 @@ def test_parse_splits_messages_and_reads_an_http_reply_to_the_end():
     assert messages[1].payload == b'{"http_code":200}'
 
 
+def test_truncated_reply_does_not_complete_a_request():
+    streamer, _ = _streamer()
+    request = streamer.send_vvp_command(0x131A, b"start", reply_command=0x131B)
+    streamer._send_vvp_commands(now=10.0)
+    ack = build_vvp_command(0x131B, request.sequence, HOST_KEY, b"\x10" + bytes(11))
+
+    streamer._handle_vvp_payload(ack[:-12])
+    streamer._handle_vvp_payload(ack)
+    assert request.wait(0).payload == b"\x10" + bytes(11)
+
+
+def test_empty_reply_does_not_swallow_the_next_message():
+    empty = build_vvp_command(0x131B, 4, HOST_KEY)
+    full = build_vvp_command(0x131B, 5, HOST_KEY, b"ack")
+    assert [m.payload for m in parse_vvp_messages(empty + full)] == [b"", b"ack"]
+
+
 def test_parse_ignores_media_frames():
     assert parse_vvp_messages(b"\x00\x00\x01\xfd" + bytes(60)) == []
 

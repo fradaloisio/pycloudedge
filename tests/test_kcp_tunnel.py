@@ -220,3 +220,21 @@ def test_gap_age_counts_from_when_the_same_segment_went_missing():
 
     tunnel.process_input(_pack_kcp_push(1, b"b"))
     assert tunnel.gap_age(15.0) == 0.0
+
+
+def test_skipping_an_old_gap_preserves_the_next_gap_for_retransmission():
+    tunnel = KcpTunnel(lambda data: None)
+    tunnel.process_input(_pack_kcp_push(0, b"start"))
+    tunnel.process_input(_pack_kcp_push(2, b"damaged tail"))
+    assert tunnel.gap_age(10.0) == 0.0
+
+    # A second gap opens just as the first one expires.
+    tunnel.process_input(_pack_kcp_push(4, b"next"))
+    assert tunnel.gap_age(15.1) > 5
+    assert tunnel.skip_gap()
+    assert tunnel.gap_age(15.1) == 0.0
+    assert tunnel.poll_data() is None
+
+    reply = _pack_kcp_push(3, b"command reply")
+    assert tunnel.process_input(reply) == ("data", b"command reply")
+    assert tunnel.poll_data() == b"next"
