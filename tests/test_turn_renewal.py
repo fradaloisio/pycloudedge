@@ -395,6 +395,9 @@ class FakeKcp:
     def retransmit_unacked(self):
         return None
 
+    def gap_age(self, now):
+        return 0.0
+
     def skip_gap(self):
         return False
 
@@ -503,7 +506,6 @@ def _run_receive_stream(
         ice_pwd="",
         host_key="",
         licence_id=None,
-        vvp_seq_start=1,
         frame_count_start=0,
         video_count_start=0,
         bytes_start=0,

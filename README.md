@@ -151,6 +151,47 @@ signaling server retry logic.
   (`TurnRenewalRefusedError`) therefore ends relay sessions only; a TURN
   refusal or outage does not end a session whose media is direct.
 
+### SD card recordings
+
+A running P2P session can list and play the recordings on the camera's SD
+card, as the official app does. `SdCard` sends the queries through the
+camera's HTTP tunnel and controls playback; the frames arrive at `on_frame`
+with stream id 2 and the camera's millisecond timestamp. Live view and SD card
+queries share one session, so a camera never needs a second one.
+
+> **Security warning** — Listing recordings sends the camera's full host key
+> in an HTTP Basic header inside the P2P tunnel. Anyone who can read the UDP
+> payload, including a TURN relay, can recover this key. The loopback address
+> refers to the camera's internal HTTP server. Even with `remote=False`, the
+> session can use a relay. Only query the SD card over paths you trust.
+
+```python
+from datetime import date
+from cloudedge.p2p import SdCard
+
+frames = []
+streamer = client.create_streamer(device, on_frame=frames.append)
+# run streamer.run_session() in a thread, then from another thread:
+sd_card = SdCard(streamer, device["host_key"])
+recordings = sd_card.recordings(date.today())  # [] while the day has none
+if recordings:
+    latest = recordings[-1]
+    sd_card.start_playback(latest.start)  # pauses live view
+    # ... collect the frames with stream id 2 for latest.duration
+    sd_card.stop_playback()
+    streamer.resume_live()
+```
+
+- Recording times are camera local time. After a recording the camera
+  continues with the next one; stop playback after the recording's duration.
+- Playback frames reach only `on_frame`, never `on_video` or `on_audio`.
+- `send_vvp_command()` queues any VVP command from another thread. The
+  session loop sends it with the session's next sequence number, and
+  `wait()` returns the reply the camera sends with the same number.
+- While live view is paused (`pause_live()`), the session does not restart
+  it and stays open as long as commands keep coming, up to the usual stall
+  timeout after the last one.
+
 ## Quick Start
 
 ### Basic Usage

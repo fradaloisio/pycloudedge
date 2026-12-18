@@ -18,9 +18,11 @@ import os
 import select
 import socket
 import struct
+import threading
 import time
 import traceback
 from collections import deque
+from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
@@ -59,6 +61,9 @@ VVP_CMD_START_LIVE = 0x11FF
 VVP_CMD_STOP = 0x12FF
 VVP_CMD_HEARTBEAT = 0x888E
 VVP_HEADER_SIZE = 60
+# Commands with a free-form payload (HTTP tunnel, SD card playback) use a
+# shorter header without the live view fields; the payload follows it.
+VVP_COMMAND_HEADER_SIZE = 52
 
 # Stream frame types
 STREAM_TYPE_INFO = 0xF9
@@ -66,6 +71,10 @@ STREAM_TYPE_AUDIO = 0xFA
 STREAM_TYPE_IFRAME = 0xFC
 STREAM_TYPE_PFRAME = 0xFD
 STREAM_TYPE_PHOTO = 0xFE
+
+# Stream ids in the media frame header
+STREAM_ID_LIVE = 1
+STREAM_ID_PLAYBACK = 2  # SD card playback
 
 # 3DES key for stream decryption
 STREAM_ENCRYPT_KEY = b"!mearicloud2.0!"
@@ -526,6 +535,64 @@ def build_vvp_packet(
     return bytes(pkt)
 
 
+def build_vvp_command(
+    cmd: int,
+    seq: int,
+    host_key: str,
+    payload: bytes = b"",
+    licence_id: str | None = None,
+) -> bytes:
+    """Build a VVP command that carries a free-form payload.
+
+    The length field and the auth hash's ``param`` are the payload length,
+    as in the vendor app's HTTP tunnel (0x8000) and playback (0x131A)
+    commands.
+    """
+    header = bytearray(VVP_COMMAND_HEADER_SIZE)
+    struct.pack_into(">IIII", header, 0x00, VVP_MAGIC, 1, seq, cmd)
+    auth = build_vvp_auth_md5(host_key, seq, cmd, len(payload), licence_id)
+    header[0x10:0x30] = auth.encode("ascii")
+    struct.pack_into(">I", header, 0x30, len(payload))
+    return bytes(header) + payload
+
+
+@dataclass(frozen=True)
+class VvpMessage:
+    """A VVP message received from the camera."""
+
+    command: int
+    sequence: int
+    payload: bytes
+
+
+def parse_vvp_messages(data: bytes) -> list[VvpMessage]:
+    """Split a received KCP message into the VVP messages it carries.
+
+    Returns an empty list for anything else, such as media frames. HTTP
+    tunnel replies (0x8001) may carry a length of 0, in which case their
+    payload runs to the end of the message.
+    """
+    messages = []
+    offset = 0
+    while (
+        len(data) - offset >= VVP_COMMAND_HEADER_SIZE
+        and struct.unpack_from(">I", data, offset)[0] == VVP_MAGIC
+    ):
+        seq, cmd = struct.unpack_from(">II", data, offset + 0x08)
+        length = struct.unpack_from(">I", data, offset + 0x30)[0]
+        start = offset + VVP_COMMAND_HEADER_SIZE
+        end = start + length
+        if length == 0 and cmd == 0x8001:
+            # Some HTTP tunnel replies omit their length.
+            end = len(data)
+        elif end > len(data):
+            # A partial ACK must not satisfy a pending playback request.
+            break
+        messages.append(VvpMessage(cmd, seq, bytes(data[start:end])))
+        offset = end
+    return messages
+
+
 # ---------------------------------------------------------------------------
 # Stream frame decryption + parsing
 # ---------------------------------------------------------------------------
@@ -559,6 +626,41 @@ def decrypt_stream_frame(data: bytearray) -> bytearray:
     decrypted = _des3_ecb_decrypt_block(encrypted, STREAM_ENCRYPT_KEY)
     data[enc_offset : enc_offset + enc_len] = decrypted
     return data
+
+
+@dataclass(frozen=True)
+class StreamFrame:
+    """A media frame with the metadata from its header.
+
+    ``timestamp_ms`` is the camera's millisecond clock for the frame, so a
+    recording can be timed without depending on arrival times. ``stream_id``
+    tells live view (1) from SD card playback (2).
+    """
+
+    frame_type: int
+    data: bytes
+    timestamp_ms: int
+    stream_id: int
+
+
+def stream_frame_metadata(frame: bytes) -> tuple[int, int] | None:
+    """Return ``(stream_id, timestamp_ms)`` of a decrypted media frame.
+
+    I-frame headers have 8 more leading bytes than P-frame and audio headers;
+    the fields after them are laid out alike.
+    """
+    if len(frame) < 4 or frame[3] not in (
+        STREAM_TYPE_IFRAME,
+        STREAM_TYPE_PFRAME,
+        STREAM_TYPE_AUDIO,
+    ):
+        return None
+    shift = 8 if frame[3] == STREAM_TYPE_IFRAME else 0
+    if len(frame) < 0x2C + shift:
+        return None
+    stream_id = struct.unpack_from(">I", frame, 0x0C + shift)[0]
+    timestamp_ms = struct.unpack_from("<I", frame, 0x28 + shift)[0]
+    return stream_id, timestamp_ms
 
 
 def parse_stream_frame(data: bytes):
@@ -735,6 +837,57 @@ class _MediaSourceFilter:
 # ---------------------------------------------------------------------------
 
 
+class VvpRequest:
+    """A command queued with ``P2PStreamer.send_vvp_command``.
+
+    ``wait`` blocks until the camera's reply arrives (matched by the
+    sequence number, which the camera echoes) or, for a command without a
+    reply, until the session loop has sent it.
+    """
+
+    def __init__(
+        self,
+        command: int,
+        payload: bytes = b"",
+        reply_command: int | None = None,
+        *,
+        cancel: Callable[[VvpRequest], None] | None = None,
+    ) -> None:
+        self.command = command
+        self.payload = payload
+        self.reply_command = reply_command
+        self.sequence: int | None = None
+        self._cancel = cancel
+        self._done = threading.Event()
+        self._reply: VvpMessage | None = None
+        self._session_ended = False
+
+    def wait(self, timeout: float) -> VvpMessage | None:
+        """Return the reply, or None for a command without one.
+
+        Raises TimeoutError when nothing arrives in time; a late reply then
+        goes to ``on_vvp_message``. Raises ConnectionError when the session
+        ended first.
+        """
+        if not self._done.wait(timeout):
+            if self._cancel:
+                self._cancel(self)
+            # The reply may have arrived while the request was cancelled.
+            if not self._done.is_set():
+                raise TimeoutError(f"no answer to VVP command 0x{self.command:04x}")
+        if self._session_ended:
+            raise ConnectionError("P2P session ended")
+        return self._reply
+
+    def _finish(self, reply: VvpMessage | None = None) -> None:
+        self._reply = reply
+        self._done.set()
+
+    def _end(self) -> None:
+        self._session_ended = True
+        self._done.set()
+
+
 class P2PStreamer:
     """Runs P2P streaming sessions for a CloudPlus camera.
 
@@ -743,6 +896,16 @@ class P2PStreamer:
       on_audio(data: bytes)  — raw G.711 µ-law audio payload
       on_login()             — called when VVP login succeeds
       on_disconnect()        — called when session ends
+      on_frame(frame)        — every media frame as a ``StreamFrame``, with
+                               its stream id and camera timestamp; SD card
+                               playback frames reach only this callback
+      on_vvp_message(msg)    — VVP messages from the camera that answer no
+                               ``send_vvp_command`` request
+
+    ``send_vvp_command`` sends a command from another thread and returns a
+    request to wait on for the camera's reply; :class:`~cloudedge.p2p.SdCard`
+    uses it for the SD card queries. ``pause_live`` stops live view without
+    ending the session.
 
     ``manage_stream_switch`` (default ``False``) is a legacy opt-in that writes
     IoT parameter 167 (``FRONT_LIGHT_SWITCH``, the camera's front light /
@@ -769,6 +932,8 @@ class P2PStreamer:
         on_audio: Callable[[bytes], None] | None = None,
         on_login: Callable[[], None] | None = None,
         on_disconnect: Callable[[], None] | None = None,
+        on_frame: Callable[[StreamFrame], None] | None = None,
+        on_vvp_message: Callable[[VvpMessage], None] | None = None,
         remote: bool = False,
         video_id: int | None = None,
         manage_stream_switch: bool = False,
@@ -785,6 +950,8 @@ class P2PStreamer:
         self.on_audio = on_audio
         self.on_login = on_login
         self.on_disconnect = on_disconnect
+        self.on_frame = on_frame
+        self.on_vvp_message = on_vvp_message
         self._remote = remote
         self._video_id_auto = video_id is None
         if video_id is None:
@@ -803,6 +970,20 @@ class P2PStreamer:
         self._cloudedge_native_signaling_retry = True
         self._cloudedge_native_region_signaling = True
         self._active_vvp_session: dict[str, Any] | None = None
+        # Commands from other threads wait in the outbox until the session
+        # loop sends them, because KcpTunnel is not thread-safe. The lock
+        # guards the outbox, the requests awaiting a reply and the session
+        # they belong to.
+        self._vvp_lock = threading.Lock()
+        self._vvp_outbox: deque[VvpRequest] = deque()
+        self._vvp_awaiting_reply: dict[int, VvpRequest] = {}
+        self._live_paused = False
+        # A pause is provisional until one of its commands succeeds.
+        # An explicit pause/resume always supersedes provisional requests.
+        self._pending_pauses: set[VvpRequest] = set()
+        # Last pause, resume, or command while paused: it stands in for media
+        # in the stall and first-video timeouts (see _media_idle_since).
+        self._last_command_time: float | None = None
 
     def _get_vvp_licence_id(self) -> str | None:
         return self._device.get("relay_license_id") or (
@@ -813,16 +994,19 @@ class P2PStreamer:
         """Request the streaming loop to stop (thread-safe)."""
         self._running = False
 
-    def _remember_vvp_sequence(self, next_sequence: int) -> None:
-        if self._active_vvp_session is not None:
-            self._active_vvp_session["next_sequence"] = next_sequence
+    def _next_vvp_sequence(self) -> int:
+        """Allocate the next sequence number of the active VVP session."""
+        session = self._active_vvp_session
+        sequence = session["next_sequence"]
+        session["next_sequence"] = sequence + 1
+        return sequence
 
     def _send_active_vvp_command(self, command: int) -> bool:
         """Send a VVP command on the current KCP session, if one exists."""
         session = self._active_vvp_session
         if not session:
             return False
-        sequence = session["next_sequence"]
+        sequence = self._next_vvp_sequence()
         packet = build_vvp_packet(
             cmd=command,
             seq=sequence,
@@ -836,14 +1020,191 @@ class P2PStreamer:
         except Exception as exc:
             _LOGGER.debug("Could not send VVP command 0x%04x: %s", command, exc)
             return False
-        session["next_sequence"] = sequence + 1
         return True
 
     def _restart_active_vvp_stream(self) -> bool:
         """Restart live delivery without tearing down ICE, TURN, or KCP."""
+        # A concurrent resume may be requested but not yet sent.
+        session = self._active_vvp_session
+        if self._live_paused or not session or session.get("live_paused"):
+            return False
         stopped = self._send_active_vvp_command(VVP_CMD_STOP)
         started = self._send_active_vvp_command(VVP_CMD_START_LIVE)
         return stopped and started
+
+    def _open_vvp_session(self, session: dict[str, Any]) -> None:
+        with self._vvp_lock:
+            self._active_vvp_session = session
+
+    def _close_vvp_session(self) -> None:
+        """Forget the session and end the commands still waiting for it."""
+        with self._vvp_lock:
+            self._active_vvp_session = None
+            self._live_paused = False
+            self._pending_pauses.clear()
+            self._last_command_time = None
+            pending = [*self._vvp_outbox, *self._vvp_awaiting_reply.values()]
+            self._vvp_outbox.clear()
+            self._vvp_awaiting_reply.clear()
+        for request in pending:
+            request._end()
+
+    # ------------------------------------------------------------------
+    # Commands from other threads
+    # ------------------------------------------------------------------
+
+    def send_vvp_command(
+        self,
+        command: int,
+        payload: bytes = b"",
+        reply_command: int | None = None,
+        *,
+        pause_live: bool = False,
+    ) -> VvpRequest:
+        """Queue a VVP command for the running session (thread-safe).
+
+        The session loop sends it after login with the session's next
+        sequence number. ``wait`` on the returned request gives the reply
+        with command ``reply_command``. With ``pause_live``, queue the
+        pause and command together. A timeout rolls back the pause only
+        if this request initiated it and no caller superseded it.
+        Raises ConnectionError when no session is open.
+        """
+        request = VvpRequest(
+            command, payload, reply_command, cancel=self._cancel_vvp_request
+        )
+        with self._vvp_lock:
+            if self._active_vvp_session is None:
+                raise ConnectionError("no P2P session is open")
+            if pause_live:
+                if not self._live_paused or self._pending_pauses:
+                    self._pending_pauses.add(request)
+                self._live_paused = True
+            self._vvp_outbox.append(request)
+        return request
+
+    def pause_live(self) -> None:
+        """Stop live view but keep the session, e.g. for SD card playback.
+
+        The session loop sends STOP. While paused it does not restart live
+        view, and it ends once neither media nor command replies passed for
+        the stall timeout.
+        """
+        self._set_live_paused(True)
+
+    def resume_live(self) -> None:
+        """Start live view again after ``pause_live``."""
+        self._set_live_paused(False)
+
+    @property
+    def live_paused(self) -> bool:
+        """True between ``pause_live`` and ``resume_live``."""
+        return self._live_paused
+
+    def _set_live_paused(self, paused: bool) -> None:
+        with self._vvp_lock:
+            if self._active_vvp_session is None:
+                raise ConnectionError("no P2P session is open")
+            self._pending_pauses.clear()
+            self._live_paused = paused
+
+    def _cancel_vvp_request(self, request: VvpRequest) -> None:
+        with self._vvp_lock:
+            if request in self._vvp_outbox:
+                self._vvp_outbox.remove(request)
+            if self._vvp_awaiting_reply.get(request.sequence) is request:
+                del self._vvp_awaiting_reply[request.sequence]
+            if request in self._pending_pauses:
+                self._pending_pauses.remove(request)
+                if not self._pending_pauses:
+                    self._live_paused = False
+
+    def _send_vvp_commands(self, now: float) -> None:
+        """Send pause/resume and the queued commands (session thread)."""
+        session = self._active_vvp_session
+        if not session:
+            return
+        # Snapshot identities, not just the queue length. If a timeout
+        # removes a request during a send, its replacement belongs to the
+        # next batch and may require a STOP before it can be sent.
+        with self._vvp_lock:
+            paused = self._live_paused
+            queued = tuple(self._vvp_outbox)
+        if session.get("live_paused", False) != paused:
+            transition = VVP_CMD_STOP if paused else VVP_CMD_START_LIVE
+            if not self._send_active_vvp_command(transition):
+                return  # retry the transition before sending dependent commands
+            session["live_paused"] = paused
+            self._last_command_time = now
+        for request in queued:
+            with self._vvp_lock:
+                if not self._vvp_outbox or self._vvp_outbox[0] is not request:
+                    continue  # cancelled before dispatch
+                self._vvp_outbox.popleft()
+                request.sequence = self._next_vvp_sequence()
+                if request.reply_command is not None:
+                    self._vvp_awaiting_reply[request.sequence] = request
+            packet = build_vvp_command(
+                request.command,
+                request.sequence,
+                session["host_key"],
+                request.payload,
+                session["licence_id"],
+            )
+            session["kcp"].send_iva_data(packet)
+            if paused:
+                self._last_command_time = now
+            if request.reply_command is None:
+                with self._vvp_lock:
+                    if request in self._pending_pauses:
+                        self._pending_pauses.clear()
+                    request._finish()
+
+    def _handle_vvp_payload(self, payload: bytes) -> bool:
+        """Route the camera's VVP messages; False when payload is not VVP."""
+        messages = parse_vvp_messages(payload)
+        for message in messages:
+            with self._vvp_lock:
+                request = self._vvp_awaiting_reply.get(message.sequence)
+                if request is not None and request.reply_command == message.command:
+                    del self._vvp_awaiting_reply[message.sequence]
+                    if request in self._pending_pauses:
+                        self._pending_pauses.clear()
+                    if self._live_paused:
+                        self._last_command_time = time.monotonic()
+                    request._finish(message)
+                    continue
+            if self.on_vvp_message:
+                self.on_vvp_message(message)
+        return bool(messages)
+
+    def _deliver_frame(self, frame_type: int, frame: bytes, media: bytes) -> None:
+        """Hand a decrypted media frame to the callbacks.
+
+        Playback frames go only to ``on_frame``, so live view consumers of
+        ``on_video`` and ``on_audio`` never see a recording.
+        """
+        metadata = stream_frame_metadata(frame)
+        if metadata is None or metadata[0] != STREAM_ID_PLAYBACK:
+            if frame_type == STREAM_TYPE_AUDIO:
+                if self.on_audio:
+                    self.on_audio(media)
+            elif self.on_video:
+                self.on_video(media)
+        if self.on_frame and metadata is not None:
+            stream_id, timestamp_ms = metadata
+            self.on_frame(StreamFrame(frame_type, media, timestamp_ms, stream_id))
+
+    def _media_idle_since(self, last_video_time: float | None, start: float) -> float:
+        """When media last flowed, counting pause, resume and paused commands.
+
+        After a long pause, live view gets the usual time to come back from
+        the resume on, not from the last live frame before the pause.
+        """
+        idle_since = last_video_time if last_video_time is not None else start
+        if self._last_command_time is not None:
+            idle_since = max(idle_since, self._last_command_time)
+        return idle_since
 
     @property
     def video_count(self) -> int:
@@ -1134,7 +1495,7 @@ class P2PStreamer:
 
         peer_sock = None
         turn = None
-        self._active_vvp_session = None
+        self._close_vvp_session()
         try:
             if dev_status == "dormancy":
                 _LOGGER.info("Camera dormant, waking...")
@@ -1193,7 +1554,7 @@ class P2PStreamer:
             try:
                 self._send_active_vvp_command(VVP_CMD_STOP)
             finally:
-                self._active_vvp_session = None
+                self._close_vvp_session()
                 if turn is not None:
                     turn.close()
                 elif peer_sock is not None:
@@ -1432,25 +1793,23 @@ class P2PStreamer:
 
         # VVP login
         licence_id = self._get_vvp_licence_id()
-        vvp_seq = 0
+        self._open_vvp_session({
+            "kcp": kcp,
+            "host_key": host_key,
+            "licence_id": licence_id,
+            "video_id": self._video_id,
+            "next_sequence": 0,
+        })
         vvp_login = build_vvp_packet(
             cmd=VVP_CMD_START_LIVE,
-            seq=vvp_seq,
+            seq=self._next_vvp_sequence(),
             host_key=host_key,
             param=8,
             video_id=self._video_id,
             licence_id=licence_id,
         )
-        vvp_seq += 1
         kcp.send_handshake()
         kcp.send_iva_data(vvp_login)
-        self._active_vvp_session = {
-            "kcp": kcp,
-            "host_key": host_key,
-            "licence_id": licence_id,
-            "video_id": self._video_id,
-            "next_sequence": vvp_seq,
-        }
 
         # State
         ice_deadline = time.monotonic() + 30
@@ -1482,6 +1841,8 @@ class P2PStreamer:
             nonlocal last_video_time
             if not payload or len(payload) < 4:
                 return True
+            if self._handle_vvp_payload(payload):
+                return True
             if payload[0] != 0 or payload[1] != 0 or payload[2] != 1:
                 return True
             frame_type = payload[3]
@@ -1501,12 +1862,10 @@ class P2PStreamer:
                     stream_video_count += 1
                     stream_total_bytes += len(media_data)
                     last_video_time = time.monotonic()
-                    if self.on_video:
-                        self.on_video(media_data)
+                    self._deliver_frame(ftype, decrypted, media_data)
                     return True
                 elif ftype == STREAM_TYPE_AUDIO:
-                    if self.on_audio:
-                        self.on_audio(media_data)
+                    self._deliver_frame(ftype, decrypted, media_data)
                     return True
             return True
 
@@ -1545,10 +1904,15 @@ class P2PStreamer:
         while self._running and time.monotonic() < ice_deadline:
             now = time.monotonic()
 
+            # Apply a pending resume before evaluating the old stall clock.
+            if login_ok:
+                self._send_vvp_commands(now)
             if (
                 login_ok
                 and not stream_video_count
-                and now - stream_start_time >= _FIRST_VIDEO_TIMEOUT
+                and not self._live_paused
+                and now - self._media_idle_since(None, stream_start_time)
+                >= _FIRST_VIDEO_TIMEOUT
             ):
                 _LOGGER.info(
                     "No video after VVP login for %.0fs; ending session",
@@ -1556,8 +1920,8 @@ class P2PStreamer:
                 )
                 return (stream_video_count, stream_total_bytes)
 
-            video_idle_since = (
-                last_video_time if last_video_time is not None else stream_start_time
+            video_idle_since = self._media_idle_since(
+                last_video_time, stream_start_time
             )
             if login_ok and now - video_idle_since > _VIDEO_STALL_END_SESSION:
                 _LOGGER.info(
@@ -1577,8 +1941,6 @@ class P2PStreamer:
                 and now - last_stream_restart_time > _VIDEO_STALL_RESTART_INTERVAL
             ):
                 restarted = self._restart_active_vvp_stream()
-                if self._active_vvp_session is not None:
-                    vvp_seq = self._active_vvp_session["next_sequence"]
                 if restarted:
                     last_stream_restart_time = now
                     _LOGGER.info(
@@ -1596,7 +1958,7 @@ class P2PStreamer:
             # camera's ikcp a bogus RTT sample and inflate its RTO.
             if (
                 login_ok
-                and now - video_idle_since > _KCP_GAP_SKIP_DELAY
+                and kcp.gap_age(now) > _KCP_GAP_SKIP_DELAY
                 and now - last_skip_time > _KCP_GAP_SKIP_DELAY
                 and kcp.skip_gap()
             ):
@@ -1608,14 +1970,12 @@ class P2PStreamer:
             if login_ok and now >= heartbeat_at:
                 hb = build_vvp_packet(
                     cmd=VVP_CMD_HEARTBEAT,
-                    seq=vvp_seq,
+                    seq=self._next_vvp_sequence(),
                     host_key=host_key,
                     param=8,
                     licence_id=licence_id,
                 )
                 kcp.send_iva_data(hb)
-                vvp_seq += 1
-                self._remember_vvp_sequence(vvp_seq)
                 heartbeat_at = now + 10
 
             if login_ok and now >= iva_heartbeat_at:
@@ -1851,14 +2211,12 @@ class P2PStreamer:
                                     self.on_login()
                                 hb = build_vvp_packet(
                                     cmd=VVP_CMD_HEARTBEAT,
-                                    seq=vvp_seq,
+                                    seq=self._next_vvp_sequence(),
                                     host_key=host_key,
                                     param=8,
                                     licence_id=licence_id,
                                 )
                                 kcp.send_iva_data(hb)
-                                vvp_seq += 1
-                                self._remember_vvp_sequence(vvp_seq)
                             ice_deadline = max(ice_deadline, time.monotonic() + 30)
                             _handle_stream_payload(payload)
                         _drain_kcp_queue()
@@ -1932,7 +2290,6 @@ class P2PStreamer:
             ice_pwd,
             host_key,
             licence_id,
-            vvp_seq,
             stream_frame_count,
             stream_video_count,
             stream_total_bytes,
@@ -1958,7 +2315,6 @@ class P2PStreamer:
         ice_pwd,
         host_key,
         licence_id,
-        vvp_seq_start,
         frame_count_start,
         video_count_start,
         bytes_start,
@@ -1992,7 +2348,6 @@ class P2PStreamer:
         last_skip_time = 0.0
         if last_stream_restart_time is None:
             last_stream_restart_time = 0.0
-        vvp_seq = vvp_seq_start
         last_heartbeat = time.monotonic()
         last_iva_heartbeat = time.monotonic()
         if turn_renewal_at is None:
@@ -2010,6 +2365,8 @@ class P2PStreamer:
                         return True
                     payload = ipayload
             if not payload or len(payload) < 4:
+                return True
+            if self._handle_vvp_payload(payload):
                 return True
             if payload[0] == 0 and payload[1] == 0 and payload[2] == 1:
                 frame_type = payload[3]
@@ -2029,12 +2386,10 @@ class P2PStreamer:
                         video_frame_count += 1
                         total_bytes += len(media_data)
                         last_video_time = time.monotonic()
-                        if self.on_video:
-                            self.on_video(media_data)
+                        self._deliver_frame(ftype, decrypted, media_data)
                         return True
                     elif ftype == STREAM_TYPE_AUDIO:
-                        if self.on_audio:
-                            self.on_audio(media_data)
+                        self._deliver_frame(ftype, decrypted, media_data)
                         return True
             return True
 
@@ -2049,14 +2404,12 @@ class P2PStreamer:
         if host_key:
             hb = build_vvp_packet(
                 cmd=VVP_CMD_HEARTBEAT,
-                seq=vvp_seq,
+                seq=self._next_vvp_sequence(),
                 host_key=host_key,
                 param=8,
                 licence_id=licence_id,
             )
             kcp.send_iva_data(hb)
-            vvp_seq += 1
-            self._remember_vvp_sequence(vvp_seq)
 
         _recv_buf: deque = deque()
         timeout_count = 0
@@ -2067,15 +2420,19 @@ class P2PStreamer:
             # starve them until the allocation, permissions and channel
             # bindings expired (RFC 8656 §9/§12).
             now = time.monotonic()
-            if not video_frame_count and now - start_time >= _FIRST_VIDEO_TIMEOUT:
+            self._send_vvp_commands(now)
+            if (
+                not video_frame_count
+                and not self._live_paused
+                and now - self._media_idle_since(None, start_time)
+                >= _FIRST_VIDEO_TIMEOUT
+            ):
                 _LOGGER.info(
                     "No video after VVP login for %.0fs; ending session",
                     now - start_time,
                 )
                 break
-            video_idle_since = (
-                last_video_time if last_video_time is not None else start_time
-            )
+            video_idle_since = self._media_idle_since(last_video_time, start_time)
             if now - video_idle_since > _VIDEO_STALL_END_SESSION:
                 _LOGGER.info(
                     "Video stalled for %.0fs; ending session for reconnect",
@@ -2089,12 +2446,11 @@ class P2PStreamer:
             ):
                 if self._restart_active_vvp_stream():
                     last_stream_restart_time = now
-                    vvp_seq = self._active_vvp_session["next_sequence"]
             if now >= retransmit_at:
                 kcp.retransmit_unacked()
                 retransmit_at = now + _KCP_RETRANSMIT_INTERVAL
             if (
-                now - video_idle_since > _KCP_GAP_SKIP_DELAY
+                kcp.gap_age(now) > _KCP_GAP_SKIP_DELAY
                 and now - last_skip_time > _KCP_GAP_SKIP_DELAY
                 and kcp.skip_gap()
             ):
@@ -2123,14 +2479,12 @@ class P2PStreamer:
                     if host_key and now - last_heartbeat >= 10:
                         hb = build_vvp_packet(
                             cmd=VVP_CMD_HEARTBEAT,
-                            seq=vvp_seq,
+                            seq=self._next_vvp_sequence(),
                             host_key=host_key,
                             param=8,
                             licence_id=licence_id,
                         )
                         kcp.send_iva_data(hb)
-                        vvp_seq += 1
-                        self._remember_vvp_sequence(vvp_seq)
                         last_heartbeat = now
                     if now - last_iva_heartbeat >= 3:
                         kcp.send_handshake()
@@ -2254,14 +2608,12 @@ class P2PStreamer:
             if host_key and now - last_heartbeat >= 10:
                 hb = build_vvp_packet(
                     cmd=VVP_CMD_HEARTBEAT,
-                    seq=vvp_seq,
+                    seq=self._next_vvp_sequence(),
                     host_key=host_key,
                     param=8,
                     licence_id=licence_id,
                 )
                 kcp.send_iva_data(hb)
-                vvp_seq += 1
-                self._remember_vvp_sequence(vvp_seq)
                 last_heartbeat = now
             if now - last_iva_heartbeat >= 3:
                 kcp.send_handshake()

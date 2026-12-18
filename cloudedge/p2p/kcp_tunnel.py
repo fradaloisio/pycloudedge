@@ -225,6 +225,9 @@ class KcpTunnel:
         # safety-net gap skip is used, discard through the next frg=0 boundary
         # instead of delivering a truncated media frame.
         self._discard_until_message_end = False
+        # The segment delivery waits for, and since when (see gap_age).
+        self._gap_sn = None
+        self._gap_since = 0.0
         # frg of the last fragment appended to recv_frag_buf.
         self._last_frg = None
 
@@ -352,59 +355,45 @@ class KcpTunnel:
         """
         return False
 
-    def skip_gap(self):
-        """Skip past ALL persistent gaps to unblock delivery.
+    def gap_age(self, now):
+        """Return how long delivery has waited for the same missing segment.
 
-        When next_recv_sn is missing but higher segments are buffered,
-        advance next_recv_sn past EVERY gap (not just the first one).
-        This loses the missing segment(s) but unblocks delivery of all
-        buffered data immediately.
-        Returns True if any gap was skipped and messages may be available.
+        0 when no segment is missing. Retransmissions normally fill a gap
+        within a second, so only an old gap is worth skipping: a fresh one
+        may hold a command reply while no video flows.
+        """
+        missing = None
+        if (
+            self.next_recv_sn >= 0
+            and self.recv_buf
+            and self.next_recv_sn not in self.recv_buf
+        ):
+            missing = self.next_recv_sn
+        if missing != self._gap_sn:
+            self._gap_sn = missing
+            self._gap_since = now
+        return 0.0 if missing is None else now - self._gap_since
+
+    def skip_gap(self):
+        """Skip only the gap timed by gap_age, then drain the contiguous run.
+
+        A later gap may have opened just before this one expired. Leave it
+        buffered so its own retransmission window starts on the next poll.
         """
         if self.next_recv_sn < 0 or not self.recv_buf:
             return False
-        if self.next_recv_sn in self.recv_buf:
-            return False  # No gap
+        next_buffered = min(self.recv_buf)
+        if next_buffered <= self.next_recv_sn:
+            return False
 
-        any_skipped = False
-        total_gaps = 0
-        first_skip_sn = self.next_recv_sn
-
-        # Loop: skip gap, assemble contiguous run, check for next gap, repeat
-        while True:
-            # Find the lowest buffered SN above the current gap
-            above = [sn for sn in self.recv_buf if sn > self.next_recv_sn]
-            if not above:
-                break
-            new_sn = min(above)
-            gap_size = new_sn - self.next_recv_sn
-            total_gaps += gap_size
-            # Both the partial message before the gap and the first message
-            # after it may be incomplete. Discard through the next frg=0
-            # boundary; _drain_receive_buffer keeps this state if the boundary
-            # has not arrived yet.
-            self.recv_frag_buf = []
-            self.next_recv_sn = new_sn
-            self._discard_until_message_end = True
-            any_skipped = True
-
-            self.recv_queue.extend(self._drain_receive_buffer())
-
-            # If next_recv_sn is now in recv_buf (no gap), we're done
-            if self.next_recv_sn in self.recv_buf or not self.recv_buf:
-                break
-            # Otherwise there's another gap — loop and skip it too
-
-        if any_skipped:
-            _LOGGER.debug(
-                "KCP skipped gaps: sn %s→%s (%s missing), buf=%s, queued=%s",
-                first_skip_sn,
-                self.next_recv_sn,
-                total_gaps,
-                len(self.recv_buf),
-                len(self.recv_queue),
-            )
-        return any_skipped
+        _LOGGER.debug("KCP skipping gap: sn %s→%s", self.next_recv_sn, next_buffered)
+        # Both sides of the gap may belong to a fragmented message. Discard
+        # through the next frg=0 boundary, even if it arrives in a later poll.
+        self.recv_frag_buf = []
+        self.next_recv_sn = next_buffered
+        self._discard_until_message_end = True
+        self.recv_queue.extend(self._drain_receive_buffer())
+        return True
 
     def _drain_receive_buffer(self):
         """Assemble all contiguous receive segments into complete messages."""

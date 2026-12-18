@@ -14,7 +14,11 @@ import pytest
 
 from cloudedge.p2p import p2p_streamer
 from cloudedge.p2p.kcp_tunnel import KcpTunnel, parse_kcp_segments
-from cloudedge.p2p.p2p_streamer import P2PStreamer, _SessionKeepalive
+from cloudedge.p2p.p2p_streamer import (
+    P2PStreamer,
+    _SessionKeepalive,
+    build_vvp_command,
+)
 
 HOST_KEY = "0123456789abcdef0123456789abcdef"
 CAMERA_HOST = ("192.168.1.30", 40000)
@@ -151,8 +155,8 @@ class ScriptedTurn:
     def send_to_peer(self, ip, port, data):
         self.sent.append((self.now[0] - START, "relay", (ip, port), data))
 
-    def vvp_commands(self):
-        """First transmission time of each VVP command we sent over KCP."""
+    def vvp_messages(self):
+        """(time, sequence, command) of each VVP message we sent over KCP."""
         first = {}
         for at, _, _, data in self.sent:
             for segment in parse_kcp_segments(data) or []:
@@ -160,12 +164,16 @@ class ScriptedTurn:
                 if (
                     segment["cmd"] == 81
                     and segment["sn"] not in first
-                    and len(payload) >= 80
+                    and len(payload) >= 72
                     and struct.unpack_from("<H", payload, 0x0E)[0] == 0x7010
                 ):
-                    command = struct.unpack_from(">I", payload, 20 + 0x0C)[0]
-                    first[segment["sn"]] = (at, command)
+                    sequence, command = struct.unpack_from(">II", payload, 20 + 0x08)
+                    first[segment["sn"]] = (at, sequence, command)
         return [first[sn] for sn in sorted(first)]
+
+    def vvp_commands(self):
+        """First transmission time of each VVP command we sent over KCP."""
+        return [(at, command) for at, _, command in self.vvp_messages()]
 
     def restarts(self):
         commands = self.vvp_commands()
@@ -247,8 +255,8 @@ def loop(monkeypatch):
             "next_sequence": 1,
         }
         receive_stream(
-            streamer, turn, kcp, "", HOST_KEY, None, 1, video_count, video_count,
-            0, START,
+            streamer, turn, kcp, "", HOST_KEY, None, video_count, video_count, 0,
+            START,
         )
         return now[0] - START
 
@@ -258,6 +266,7 @@ def loop(monkeypatch):
         frames=frames,
         turn=turn,
         phase=phase,
+        streamer=streamer,
     )
 
 
@@ -411,6 +420,25 @@ def test_stalled_video_is_restarted_then_the_session_ends_at_35s(loop, receiver)
 
 
 @pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_vvp_sequence_numbers_count_on_across_restarts(loop, receiver):
+    # Login, heartbeats and the STOP/START restarts of a stall all take their
+    # number from the session counter: none is used twice.
+    if receiver == "connection":
+        loop.connection(_video_then(10.0, _kcp_alive_without_video), duration=60.0)
+    else:
+        camera = Camera()
+        camera.sn = 1
+        loop.continuation(
+            lambda t: _kcp_alive_without_video(camera, t), duration=60.0
+        )
+
+    sequences = [sequence for _, sequence, _ in loop.turn.vvp_messages()]
+    assert len(loop.turn.restarts()) >= 2
+    first = 0 if receiver == "connection" else 1
+    assert sequences == list(range(first, first + len(sequences)))
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
 def test_a_persistent_hole_is_skipped_after_5s_without_video(loop, receiver):
     camera = Camera()
 
@@ -431,6 +459,145 @@ def test_a_persistent_hole_is_skipped_after_5s_without_video(loop, receiver):
     gaps = [later - earlier for earlier, later in zip(loop.frames, loop.frames[1:])]
     assert max(gaps) == pytest.approx(5.0, abs=0.3)
     assert loop.frames[-1] > 19.0, "delivery resumes after the skip"
+
+
+# ----------------------------------------------------------------------
+# VVP commands from other threads and live view paused for playback
+# ----------------------------------------------------------------------
+
+
+def _replying_camera(loop, receiver, *, pause_at, commands_at=(), resume_at=None):
+    """Video for 10 s, then KCP keepalives; answers every 0x8000 command.
+
+    Live view is paused at ``pause_at``; at each of ``commands_at`` a command
+    is queued, as an SD card query would be.
+    """
+    camera = Camera()
+    if receiver == "continuation":
+        camera.sn = 1
+    due = list(commands_at)
+    answered = set()
+    requests = []
+
+    def script(t):
+        if camera.sn == 0:
+            return [camera.login()]
+        resumed = resume_at is not None and t >= resume_at
+        if t >= pause_at and not resumed and not loop.streamer.live_paused:
+            loop.streamer.pause_live()
+        if resumed and loop.streamer.live_paused:
+            loop.streamer.resume_live()
+        if due and t >= due[0]:
+            due.pop(0)
+            requests.append(
+                loop.streamer.send_vvp_command(0x8000, b"query", reply_command=0x8001)
+            )
+        for _, sequence, command in loop.turn.vvp_messages():
+            if command == 0x8000 and sequence not in answered:
+                answered.add(sequence)
+                reply = build_vvp_command(0x8001, sequence, HOST_KEY, b"reply")
+                return [camera.send(reply)]
+        if t < 10.0:
+            return [camera.send(video_frame())]
+        return camera.keepalive_only(t)
+
+    run = loop.connection if receiver == "connection" else loop.continuation
+    return run, script, requests
+
+
+def _sent(loop, wanted):
+    return [at for at, _, command in loop.turn.vvp_messages() if command == wanted]
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_a_queued_command_gets_its_reply_in_the_running_session(loop, receiver):
+    run, script, requests = _replying_camera(
+        loop, receiver, pause_at=12.0, commands_at=[14.0]
+    )
+    run(script, duration=30.0)
+
+    [request] = requests
+    assert request.wait(0).payload == b"reply"
+    sequences = [sequence for _, sequence, _ in loop.turn.vvp_messages()]
+    assert sequences == list(range(sequences[0], sequences[0] + len(sequences)))
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_a_paused_session_ends_35s_after_the_last_command(loop, receiver):
+    run, script, requests = _replying_camera(
+        loop, receiver, pause_at=12.0, commands_at=[14.0, 24.0, 34.0, 44.0, 54.0]
+    )
+    ended = run(script, duration=200.0)
+
+    assert all(request.wait(0).payload == b"reply" for request in requests)
+    assert loop.turn.restarts() == [], "no live restart while paused"
+    assert ended - _sent(loop, 0x8000)[-1] == pytest.approx(35.0, abs=0.6)
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_resume_after_a_long_pause_restarts_live_view(loop, receiver):
+    # 46 s of SD card queries without media, then resume: live view gets
+    # the usual time from the resume on instead of ending the session.
+    run, script, _ = _replying_camera(
+        loop,
+        receiver,
+        pause_at=12.0,
+        commands_at=[14.0, 24.0, 34.0, 44.0, 54.0],
+        resume_at=60.0,
+    )
+    ended = run(script, duration=80.0)
+
+    assert ended >= 80.0, "the session is still open 20 s after the resume"
+    # Before stall recovery is due again, only the explicit resume may run.
+    assert len([at for at in _sent(loop, VVP_START) if 60.0 <= at < 68.0]) == 1
+    assert not [at for at in _sent(loop, VVP_STOP) if 60.0 <= at < 68.0]
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_a_paused_session_without_commands_ends_35s_after_the_pause(loop, receiver):
+    run, script, _ = _replying_camera(loop, receiver, pause_at=12.0)
+    ended = run(script, duration=200.0)
+
+    assert loop.turn.restarts() == []
+    assert ended - _sent(loop, VVP_STOP)[-1] == pytest.approx(35.0, abs=0.6)
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_a_fresh_hole_after_a_video_pause_waits_for_its_segment(loop, receiver):
+    # Live view is paused (no video for 10 s) when two command replies come
+    # in reverse order. The first one must not be skipped: the camera
+    # retransmits it a second later.
+    camera = Camera()
+    messages = []
+    loop.streamer.on_vvp_message = messages.append
+    first = build_vvp_command(0x8001, 5, HOST_KEY, b'{"http_code":200}')
+    second = build_vvp_command(0x8001, 6, HOST_KEY, b'{"http_code":200}')
+    state = {}
+
+    def script(t):
+        if camera.sn == 0 and receiver == "connection":
+            return [camera.login()]
+        if t < 10.0:
+            return [camera.send(video_frame())]
+        if t >= 20.0 and "held" not in state:
+            state["held"] = camera.sn
+            camera.sn += 1
+            return [camera.send(second)]
+        if t >= 21.0 and "late" not in state:
+            state["late"] = True
+            following, camera.sn = camera.sn, state["held"]
+            datagram = camera.send(first)
+            camera.sn = following
+            return [datagram]
+        return camera.keepalive_only(t)
+
+    if receiver == "connection":
+        loop.connection(script, duration=25.0)
+    else:
+        camera.sn = 1
+        loop.continuation(script, duration=25.0)
+
+    assert [message.sequence for message in messages] == [5, 6]
 
 
 def test_ice_checks_are_resent_every_2s_until_login(loop):
@@ -526,3 +693,11 @@ def test_login_reply_sharing_a_datagram_with_the_0x7012_frame_is_detected(loop):
 
     # ICE checks are resent every 2 s only until the login.
     assert loop.turn.direct_checks() == pytest.approx([0.0], abs=0.01)
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_resume_after_idle_pause_does_not_trigger_stall_recovery(loop, receiver):
+    run, script, _ = _replying_camera(loop, receiver, pause_at=12, resume_at=33)
+    run(script, duration=36)
+    assert len([at for at in _sent(loop, VVP_START) if at >= 33]) == 1
+    assert not [at for at in _sent(loop, VVP_STOP) if at >= 33]
