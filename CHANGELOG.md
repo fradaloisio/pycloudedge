@@ -1,28 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
-- Support cameras with a video password: pass it as `video_password` to
-  `create_streamer()`. The camera then accepts only commands signed with the
-  password followed by the full host key, and its web server (SD card
-  queries) takes the same password. Without it such a camera never answers
-  the VVP login.
-- List and play SD card recordings over the running P2P session: `SdCard`
-  queries the days and recordings through the camera's HTTP tunnel (0x8000)
-  and starts, seeks and stops playback (0x131A). A day without recordings
-  returns an empty list.
-- `P2PStreamer.send_vvp_command()` queues a VVP command from any thread and
-  matches the camera's reply by sequence number. `pause_live()` and
-  `resume_live()` switch live view off and on without ending the session.
-- New `on_frame` callback: every media frame as a `StreamFrame` with its
-  stream id (1 live view, 2 playback) and the camera's millisecond timestamp.
-  Playback frames do not reach `on_video` or `on_audio`. `on_vvp_message`
-  receives the other VVP messages from the camera.
-- Heartbeats take their sequence number from the session counter, so commands
-  sent from other threads cannot collide with them.
-- A missing KCP segment is skipped only after it has been missing for 5 s.
-  Before, a fresh gap was skipped whenever no video had flowed for 5 s, which
-  lost command replies while live view was paused.
+### SD card playback and video passwords
+
+Thanks to [@jojeji](https://github.com/jojeji) for implementing SD card access in [#21](https://github.com/fradaloisio/pycloudedge/pull/21) and video password support in [#22](https://github.com/fradaloisio/pycloudedge/pull/22).
+
+- List recording days and clips, play from a camera-local timestamp, seek and return to live view in the same P2P session. SD card support is experimental and may vary by firmware.
+- Use `on_frame` to receive timestamps and stream IDs. SD playback frames stay separate from the live `on_video` and `on_audio` callbacks.
+- Pass `video_password` to `create_streamer()` only for cameras that require a separate video password.
+- Queue VVP commands from another thread and receive unmatched messages through `on_vvp_message`.
+- Improve recovery from missing KCP segments and playback timeouts. Resuming live view after a long pause no longer sends duplicate start commands.
+
+**Upgrading from 0.3.0** — Existing live viewers need no configuration changes. SD queries and playback require explicit calls. Python 3.10 or newer is required.
+
+**Security** — SD listing requests carry the full camera host key and any configured video password in an unencrypted HTTP Basic header. A TURN relay can read this header even when `remote=False`. Use these queries only on trusted paths. See the [usage example and security notes](https://github.com/fradaloisio/pycloudedge/blob/v0.4.0/README.md#live-view-and-optional-sd-card-playback).
 
 ## 0.3.0
 

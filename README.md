@@ -20,6 +20,7 @@ If you find this library useful, consider supporting its development! Your contr
 - 🔍 **Device Search** - Find devices by name with fuzzy matching across all homes
 - 📝 **Comprehensive Logging** - Debug mode for troubleshooting
 - 💾 **Session Caching** - Automatic session persistence to avoid repeated logins
+- **P2P streaming** - Watch live video and optionally [list and play SD card recordings](#live-view-and-optional-sd-card-playback) on supported cameras.
 
 ## Installation
 
@@ -151,49 +152,103 @@ signaling server retry logic.
   (`TurnRenewalRefusedError`) therefore ends relay sessions only; a TURN
   refusal or outage does not end a session whose media is direct.
 
-### SD card recordings
+### Live view and optional SD card playback
 
-A running P2P session can list and play the recordings on the camera's SD
-card, as the official app does. `SdCard` sends the queries through the
-camera's HTTP tunnel and controls playback; the frames arrive at `on_frame`
-with stream id 2 and the camera's millisecond timestamp. Live view and SD card
-queries share one session, so a camera never needs a second one.
+With pycloudedge 0.4.0, existing live viewers can keep calling
+`client.create_streamer(device, on_video=..., on_audio=...)`. A normal live
+session sends no SD card queries or playback commands. The new callbacks and
+`video_password` default to `None`. Live view still uses the existing P2P
+keepalives, and the library handles sequence numbers and missing KCP segments
+for every session.
 
-> **Security warning** — Listing recordings sends the camera's full host key
-> in an HTTP Basic header inside the P2P tunnel. Anyone who can read the UDP
-> payload, including a TURN relay, can recover this key. The loopback address
-> refers to the camera's internal HTTP server. Even with `remote=False`, the
-> session can use a relay. Only query the SD card over paths you trust.
+If you set a **video password** for the camera in the app, pass it to
+`create_streamer` using `video_password=`. This is a separate credential
+from the CloudEdge account password. Without it, a protected camera may
+leave the P2P login unanswered.
+
+#### SD card recordings (experimental)
+
+> **Security warning** — Listing days or recordings sends the full camera
+> host key and, if configured, the video password in an HTTP Basic header.
+> The P2P tunnel carries this header without encryption. Anyone who can
+> read the UDP payload, including a TURN relay, can recover these credentials.
+> The address `127.0.0.1` refers to the HTTP server inside the camera.
+> Even with `remote=False`, a session can use a relay. Only use these
+> queries if you trust the network path and any relay involved.
+
+The example below assumes an authenticated `client` and a `device` from its
+device list. It counts playback frames for up to ten seconds without saving
+media. Choose a day in the camera's local time zone. Pass a video password
+only for a camera that requires one.
 
 ```python
 from datetime import date
-from cloudedge.p2p import SdCard
+from threading import Event, Thread
 
-frames = []
-streamer = client.create_streamer(device, on_frame=frames.append)
-# run streamer.run_session() in a thread, then from another thread:
-sd_card = SdCard(streamer, device["host_key"])
-recordings = sd_card.recordings(date.today())  # [] while the day has none
-if recordings:
-    latest = recordings[-1]
-    sd_card.start_playback(latest.start)  # pauses live view
-    # ... collect the frames with stream id 2 for latest.duration
-    sd_card.stop_playback()
-    streamer.resume_live()
+from cloudedge.p2p import SdCard, SdCardError
+
+
+def preview_latest(client, device, day, *, video_password=None):
+    ready = Event()
+    ended = Event()
+    frame_count = 0
+
+    def on_frame(frame):
+        nonlocal frame_count
+        if frame.stream_id == 2:
+            frame_count += 1
+
+    streamer = client.create_streamer(
+        device, on_login=ready.set, on_disconnect=ended.set,
+        on_frame=on_frame, video_password=video_password,
+    )
+    worker = Thread(target=streamer.run_session)
+    worker.start()
+    try:
+        if not ready.wait(60):
+            raise TimeoutError("Camera did not complete P2P login")
+        card = SdCard(streamer, device["host_key"])
+        clips = card.recordings(day)
+        if not clips:
+            return 0
+        clip = clips[-1]
+        card.start_playback(clip.start)
+        try:
+            ended.wait(min(10, clip.duration.total_seconds()))
+        finally:
+            if not ended.is_set():
+                card.stop_playback()
+    finally:
+        streamer.request_stop()
+        worker.join()
+    return frame_count
+
+
+try:
+    # Use date.today() when the camera and this machine share a local date.
+    print(preview_latest(client, device, date.today()))
+except (SdCardError, TimeoutError) as exc:
+    print(f"Preview failed: {exc}")
 ```
 
-- Recording times are camera local time. After a recording the camera
-  continues with the next one; stop playback after the recording's duration.
-- Playback frames reach only `on_frame`, never `on_video` or `on_audio`.
-- `send_vvp_command()` queues any VVP command from another thread. The
-  session loop sends it with the session's next sequence number, and
-  `wait()` returns the reply the camera sends with the same number.
-- A camera with a video password (set in the app) needs it:
-  `client.create_streamer(device, video_password="...")`. Without it the
-  camera does not answer the login, and `SdCard` uses it as well.
-- While live view is paused (`pause_live()`), the session does not restart
-  it and stays open as long as commands keep coming, up to the usual stall
-  timeout after the last one.
+- Call the blocking `SdCard` methods from a different thread than
+  `run_session()`. Keep callbacks short so the session can process replies.
+- `recording_days(year, month)` returns dates. `recordings(day)` returns
+  clips sorted by start time. Each `Recording` has `start`, `end` and
+  `duration`. A day with no recordings returns an empty list.
+- `start_playback(when)` pauses live view. Use `seek(when)` to move within
+  playback. Timeline behavior can vary by firmware. The camera may continue
+  into the next clip, so stop explicitly at the desired time.
+- The example ends the session. To keep watching live video instead, call
+  `stop_playback()` followed by `streamer.resume_live()` on the same session.
+  A paused session can time out if neither frames nor commands arrive.
+- `on_frame` receives audio and video with `stream_id` (1 for live, 2 for
+  playback) and `timestamp_ms` from the camera. Playback frames stay out of
+  the live `on_video` and `on_audio` callbacks.
+- For custom commands, `send_vvp_command()` queues a request on the session
+  thread. Use `request.wait(timeout)` from another thread for its result.
+  Unmatched messages go to `on_vvp_message`.
+
 
 ## Quick Start
 
@@ -664,18 +719,18 @@ mypy cloudedge/
 
 ### Building and Publishing
 
-See [Release preparation](RELEASE.md) for the 0.3.0 candidate build, installed
-artifact checks and the coordinated release with CloudEdge Home Assistant 1.7.0.
+See [Release preparation](RELEASE.md) for the 0.4.0 build and installed
+artifact checks.
 The version comes from Git tags through `setuptools_scm`; do not edit the
 generated `cloudedge/_version.py` file.
 
 ```bash
 # Prepare a local candidate before creating the release tag; this does not publish.
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.3.0 python -m build --outdir dist-staging/0.3.0
-python -m twine check --strict dist-staging/0.3.0/*
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.4.0 python -m build --outdir dist-staging/0.4.0
+python -m twine check --strict dist-staging/0.4.0/*
 ```
 
-After release approval, create the `v0.3.0` tag on the approved commit, build
+After release approval, create the `v0.4.0` tag on the approved commit, build
 again from a clean checkout of that tag without the version override, and
 validate those artifacts before uploading:
 
@@ -724,6 +779,12 @@ host keys, device signatures, P2P init strings, share signatures or signed
 snapshot URLs. The alarm snapshot URL handed to MQTT callbacks
 (`extra["url"]`) is a bearer link: anyone holding it can download the image
 until it expires, so do not log or publish it.
+
+## Contributors
+
+Thanks to [@jojeji](https://github.com/jojeji) for implementing SD card
+playback and video password support in [#21](https://github.com/fradaloisio/pycloudedge/pull/21)
+and [#22](https://github.com/fradaloisio/pycloudedge/pull/22).
 
 ## Contributing
 
