@@ -548,7 +548,9 @@ def test_resume_after_a_long_pause_restarts_live_view(loop, receiver):
     ended = run(script, duration=80.0)
 
     assert ended >= 80.0, "the session is still open 20 s after the resume"
-    assert [at for at in _sent(loop, VVP_START) if at >= 60.0], "START was sent"
+    # Before stall recovery is due again, only the explicit resume may run.
+    assert len([at for at in _sent(loop, VVP_START) if 60.0 <= at < 68.0]) == 1
+    assert not [at for at in _sent(loop, VVP_STOP) if 60.0 <= at < 68.0]
 
 
 @pytest.mark.parametrize("receiver", ["connection", "continuation"])
@@ -691,3 +693,11 @@ def test_login_reply_sharing_a_datagram_with_the_0x7012_frame_is_detected(loop):
 
     # ICE checks are resent every 2 s only until the login.
     assert loop.turn.direct_checks() == pytest.approx([0.0], abs=0.01)
+
+
+@pytest.mark.parametrize("receiver", ["connection", "continuation"])
+def test_resume_after_idle_pause_does_not_trigger_stall_recovery(loop, receiver):
+    run, script, _ = _replying_camera(loop, receiver, pause_at=12, resume_at=33)
+    run(script, duration=36)
+    assert len([at for at in _sent(loop, VVP_START) if at >= 33]) == 1
+    assert not [at for at in _sent(loop, VVP_STOP) if at >= 33]

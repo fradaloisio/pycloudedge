@@ -45,14 +45,15 @@ class FakeStreamer:
         self.live_paused = False
         self.closed = False
 
-    def send_vvp_command(self, command, payload=b"", reply_command=None):
-        self.commands.append((command, payload, reply_command))
-        return FakeRequest(self.replies.pop(0) if reply_command else None)
-
-    def pause_live(self):
+    def send_vvp_command(
+        self, command, payload=b"", reply_command=None, *, pause_live=False
+    ):
         if self.closed:
             raise ConnectionError("no P2P session is open")
-        self.live_paused = True
+        if pause_live:
+            self.live_paused = True
+        self.commands.append((command, payload, reply_command))
+        return FakeRequest(self.replies.pop(0) if reply_command else None)
 
 
 def http_reply(code, result):

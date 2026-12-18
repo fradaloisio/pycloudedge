@@ -1,10 +1,12 @@
 """VVP commands sent from other threads and the routing of their replies."""
 
 import struct
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
+from cloudedge.p2p import SdCard, SdCardError
 from cloudedge.p2p.p2p_streamer import (
     VVP_CMD_START_LIVE,
     VVP_CMD_STOP,
@@ -229,6 +231,100 @@ def test_pause_goes_out_before_the_commands_queued_after_it():
     streamer._send_vvp_commands(now=10.0)
 
     assert [_header(packet)[3] for packet in kcp.sent] == [VVP_CMD_STOP, 0x131A]
+
+
+def test_cancelled_command_cannot_let_playback_overtake_stop():
+    streamer, kcp = _streamer()
+    streamer.send_vvp_command(0x8000, b"first")
+    expiring = streamer.send_vvp_command(0x8000, b"second", 0x8001)
+    send = kcp.send_iva_data
+
+    def send_and_replace_next(packet):
+        send(packet)
+        if len(kcp.sent) == 1:
+            # Model the caller thread replacing the next command while
+            # the session thread is sending the first one.
+            with pytest.raises(TimeoutError):
+                expiring.wait(0)
+            streamer.pause_live()
+            streamer.send_vvp_command(0x131A, b"start", 0x131B)
+
+    kcp.send_iva_data = send_and_replace_next
+    streamer._send_vvp_commands(now=10.0)
+    streamer._send_vvp_commands(now=11.0)
+    assert [_header(p)[3] for p in kcp.sent] == [0x8000, VVP_CMD_STOP, 0x131A]
+
+
+@pytest.mark.parametrize("already_paused", [False, True])
+def test_playback_timeout_before_dispatch_restores_previous_state(already_paused):
+    streamer, kcp = _streamer()
+    if already_paused:
+        streamer.pause_live()
+    with pytest.raises(SdCardError):
+        SdCard(streamer, HOST_KEY, timeout=0).start_playback(datetime(2026, 1, 1))
+    streamer._send_vvp_commands(now=10.0)
+    assert streamer.live_paused is already_paused
+    expected = [VVP_CMD_STOP] if already_paused else []
+    assert [_header(p)[3] for p in kcp.sent] == expected
+
+
+@pytest.mark.parametrize("explicit_pause", [False, True])
+def test_playback_timeout_after_stop_only_undoes_its_own_pause(explicit_pause):
+    streamer, kcp = _streamer()
+    request = streamer.send_vvp_command(0x131A, b"start", 0x131B, pause_live=True)
+    streamer._send_vvp_commands(now=10.0)
+    if explicit_pause:
+        streamer.pause_live()
+    with pytest.raises(TimeoutError):
+        request.wait(0)
+    streamer._send_vvp_commands(now=11.0)
+    assert streamer.live_paused is explicit_pause
+    expected = [VVP_CMD_STOP, 0x131A]
+    if not explicit_pause:
+        expected.append(VVP_CMD_START_LIVE)
+    assert [_header(p)[3] for p in kcp.sent] == expected
+
+
+def test_one_timeout_cannot_undo_another_pending_playback_start():
+    streamer, kcp = _streamer()
+    first = streamer.send_vvp_command(0x131A, b"one", 0x131B, pause_live=True)
+    second = streamer.send_vvp_command(0x131A, b"two", 0x131B, pause_live=True)
+    with pytest.raises(TimeoutError):
+        second.wait(0)
+    streamer._send_vvp_commands(now=10.0)
+    assert [_header(p)[3] for p in kcp.sent] == [VVP_CMD_STOP, 0x131A]
+    with pytest.raises(TimeoutError):
+        first.wait(0)
+    assert not streamer.live_paused
+
+
+def test_successful_playback_keeps_pause_after_another_start_times_out():
+    streamer, _ = _streamer()
+    first = streamer.send_vvp_command(0x131A, b"one", 0x131B, pause_live=True)
+    second = streamer.send_vvp_command(0x131A, b"two", 0x131B, pause_live=True)
+    streamer._send_vvp_commands(now=10.0)
+    reply = build_vvp_command(0x131B, first.sequence, HOST_KEY, b"\x10" + bytes(11))
+    streamer._handle_vvp_payload(reply)
+    assert first.wait(0).sequence == first.sequence
+    with pytest.raises(TimeoutError):
+        second.wait(0)
+    assert streamer.live_paused
+
+
+def test_failed_stop_is_retried_before_playback():
+    streamer, kcp = _streamer()
+    send = kcp.send_iva_data
+
+    def fail_once(packet):
+        kcp.send_iva_data = send
+        raise OSError("test send failure")
+
+    kcp.send_iva_data = fail_once
+    streamer.send_vvp_command(0x131A, b"start", 0x131B, pause_live=True)
+    streamer._send_vvp_commands(now=10.0)
+    assert not kcp.sent
+    streamer._send_vvp_commands(now=11.0)
+    assert [_header(p)[3] for p in kcp.sent] == [VVP_CMD_STOP, 0x131A]
 
 
 def test_resume_sends_start():

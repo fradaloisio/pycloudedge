@@ -978,6 +978,9 @@ class P2PStreamer:
         self._vvp_outbox: deque[VvpRequest] = deque()
         self._vvp_awaiting_reply: dict[int, VvpRequest] = {}
         self._live_paused = False
+        # A pause is provisional until one of its commands succeeds.
+        # An explicit pause/resume always supersedes provisional requests.
+        self._pending_pauses: set[VvpRequest] = set()
         # Last pause, resume, or command while paused: it stands in for media
         # in the stall and first-video timeouts (see _media_idle_since).
         self._last_command_time: float | None = None
@@ -1021,7 +1024,9 @@ class P2PStreamer:
 
     def _restart_active_vvp_stream(self) -> bool:
         """Restart live delivery without tearing down ICE, TURN, or KCP."""
-        if self._live_paused:
+        # A concurrent resume may be requested but not yet sent.
+        session = self._active_vvp_session
+        if self._live_paused or not session or session.get("live_paused"):
             return False
         stopped = self._send_active_vvp_command(VVP_CMD_STOP)
         started = self._send_active_vvp_command(VVP_CMD_START_LIVE)
@@ -1036,6 +1041,7 @@ class P2PStreamer:
         with self._vvp_lock:
             self._active_vvp_session = None
             self._live_paused = False
+            self._pending_pauses.clear()
             self._last_command_time = None
             pending = [*self._vvp_outbox, *self._vvp_awaiting_reply.values()]
             self._vvp_outbox.clear()
@@ -1052,13 +1058,17 @@ class P2PStreamer:
         command: int,
         payload: bytes = b"",
         reply_command: int | None = None,
+        *,
+        pause_live: bool = False,
     ) -> VvpRequest:
         """Queue a VVP command for the running session (thread-safe).
 
         The session loop sends it after login with the session's next
         sequence number. ``wait`` on the returned request gives the reply
-        with command ``reply_command``. Raises ConnectionError when no
-        session is open.
+        with command ``reply_command``. With ``pause_live``, queue the
+        pause and command together. A timeout rolls back the pause only
+        if this request initiated it and no caller superseded it.
+        Raises ConnectionError when no session is open.
         """
         request = VvpRequest(
             command, payload, reply_command, cancel=self._cancel_vvp_request
@@ -1066,6 +1076,10 @@ class P2PStreamer:
         with self._vvp_lock:
             if self._active_vvp_session is None:
                 raise ConnectionError("no P2P session is open")
+            if pause_live:
+                if not self._live_paused or self._pending_pauses:
+                    self._pending_pauses.add(request)
+                self._live_paused = True
             self._vvp_outbox.append(request)
         return request
 
@@ -1091,6 +1105,7 @@ class P2PStreamer:
         with self._vvp_lock:
             if self._active_vvp_session is None:
                 raise ConnectionError("no P2P session is open")
+            self._pending_pauses.clear()
             self._live_paused = paused
 
     def _cancel_vvp_request(self, request: VvpRequest) -> None:
@@ -1099,28 +1114,33 @@ class P2PStreamer:
                 self._vvp_outbox.remove(request)
             if self._vvp_awaiting_reply.get(request.sequence) is request:
                 del self._vvp_awaiting_reply[request.sequence]
+            if request in self._pending_pauses:
+                self._pending_pauses.remove(request)
+                if not self._pending_pauses:
+                    self._live_paused = False
 
     def _send_vvp_commands(self, now: float) -> None:
         """Send pause/resume and the queued commands (session thread)."""
         session = self._active_vvp_session
         if not session:
             return
-        # Read the pause state and the queue together: a command queued after
-        # pause_live() must not overtake its STOP.
+        # Snapshot identities, not just the queue length. If a timeout
+        # removes a request during a send, its replacement belongs to the
+        # next batch and may require a STOP before it can be sent.
         with self._vvp_lock:
             paused = self._live_paused
-            queued = len(self._vvp_outbox)
+            queued = tuple(self._vvp_outbox)
         if session.get("live_paused", False) != paused:
+            transition = VVP_CMD_STOP if paused else VVP_CMD_START_LIVE
+            if not self._send_active_vvp_command(transition):
+                return  # retry the transition before sending dependent commands
             session["live_paused"] = paused
-            self._send_active_vvp_command(
-                VVP_CMD_STOP if paused else VVP_CMD_START_LIVE
-            )
             self._last_command_time = now
-        for _ in range(queued):
+        for request in queued:
             with self._vvp_lock:
-                if not self._vvp_outbox:
-                    return
-                request = self._vvp_outbox.popleft()
+                if not self._vvp_outbox or self._vvp_outbox[0] is not request:
+                    continue  # cancelled before dispatch
+                self._vvp_outbox.popleft()
                 request.sequence = self._next_vvp_sequence()
                 if request.reply_command is not None:
                     self._vvp_awaiting_reply[request.sequence] = request
@@ -1135,7 +1155,10 @@ class P2PStreamer:
             if paused:
                 self._last_command_time = now
             if request.reply_command is None:
-                request._finish()
+                with self._vvp_lock:
+                    if request in self._pending_pauses:
+                        self._pending_pauses.clear()
+                    request._finish()
 
     def _handle_vvp_payload(self, payload: bytes) -> bool:
         """Route the camera's VVP messages; False when payload is not VVP."""
@@ -1145,13 +1168,13 @@ class P2PStreamer:
                 request = self._vvp_awaiting_reply.get(message.sequence)
                 if request is not None and request.reply_command == message.command:
                     del self._vvp_awaiting_reply[message.sequence]
-                else:
-                    request = None
-            if request is not None:
-                if self._live_paused:
-                    self._last_command_time = time.monotonic()
-                request._finish(message)
-            elif self.on_vvp_message:
+                    if request in self._pending_pauses:
+                        self._pending_pauses.clear()
+                    if self._live_paused:
+                        self._last_command_time = time.monotonic()
+                    request._finish(message)
+                    continue
+            if self.on_vvp_message:
                 self.on_vvp_message(message)
         return bool(messages)
 
@@ -1881,6 +1904,9 @@ class P2PStreamer:
         while self._running and time.monotonic() < ice_deadline:
             now = time.monotonic()
 
+            # Apply a pending resume before evaluating the old stall clock.
+            if login_ok:
+                self._send_vvp_commands(now)
             if (
                 login_ok
                 and not stream_video_count
@@ -1939,8 +1965,6 @@ class P2PStreamer:
                 last_skip_time = now
                 kcp.flush_acks()
                 _drain_kcp_queue()
-            if login_ok:
-                self._send_vvp_commands(now)
 
             # Heartbeats
             if login_ok and now >= heartbeat_at:
@@ -2396,6 +2420,7 @@ class P2PStreamer:
             # starve them until the allocation, permissions and channel
             # bindings expired (RFC 8656 §9/§12).
             now = time.monotonic()
+            self._send_vvp_commands(now)
             if (
                 not video_frame_count
                 and not self._live_paused
@@ -2433,7 +2458,6 @@ class P2PStreamer:
                 kcp.flush_acks()
                 while (message := kcp.poll_data()) is not None:
                     _process_kcp_message(message)
-            self._send_vvp_commands(now)
             if now >= turn_renewal_at:
                 try:
                     turn_renewal_at = _next_turn_renewal(turn, confirmed_peer, now)

@@ -216,11 +216,6 @@ class SdCard:
 
     def start_playback(self, start: datetime) -> None:
         """Play from ``start`` (camera local time); pauses live view first."""
-        if not self._streamer.live_paused:
-            try:
-                self._streamer.pause_live()
-            except ConnectionError as exc:
-                raise SdCardError("no P2P session is open") from exc
         self._playback(PLAYBACK_START, start)
 
     def seek(self, when: datetime) -> None:
@@ -254,13 +249,22 @@ class SdCard:
             build_playback_command(sub_command, when),
             VVP_CMD_PLAYBACK_REPLY,
             f"playback command 0x{sub_command:02x}",
+            pause_live=sub_command == PLAYBACK_START,
         )
 
     def _command(
-        self, command: int, payload: bytes, reply_command: int | None, what: str
+        self,
+        command: int,
+        payload: bytes,
+        reply_command: int | None,
+        what: str,
+        *,
+        pause_live: bool = False,
     ) -> VvpMessage | None:
         try:
-            request = self._streamer.send_vvp_command(command, payload, reply_command)
+            request = self._streamer.send_vvp_command(
+                command, payload, reply_command, pause_live=pause_live
+            )
             return request.wait(self._timeout)
         except TimeoutError as exc:
             raise SdCardError(f"camera did not answer {what}") from exc
