@@ -109,3 +109,34 @@ def test_corrected_ptz2_names_keep_legacy_aliases():
     assert get_parameter_name("842") == "STOP_PTZ_2"
     assert get_parameter_code_by_name("PET_FEEDER_STATUS") == "841"
     assert get_parameter_code_by_name("PET_FEEDER_CONTROL") == "842"
+
+
+def test_direct_write_disables_http_retries(client):
+    assert client.set_device_config(
+        "123456789", {"845": 1}, auto_wake=False, direct=True
+    ) is True
+    assert client._make_request.call_args.kwargs["retry"] is False
+
+
+def test_ordinary_write_keeps_http_retries(client):
+    assert client.set_device_config(
+        "123456789", {"150": 1}, auto_wake=False
+    ) is True
+    assert client._make_request.call_args.kwargs["retry"] is True
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_send_device_action_rejects_empty_device_name(client, name):
+    client.find_device_by_name = Mock()
+    with pytest.raises(Exception):
+        client.send_device_action(name, "PET_FEED")
+    client.find_device_by_name.assert_not_called()
+
+
+def test_send_device_action_rejects_unknown_action_code(client):
+    client.find_device_by_name = Mock(return_value={
+        "serial_number": "123456789",
+        "device_id": 42,
+    })
+    with pytest.raises(ConfigurationError):
+        client.send_device_action("Pet Camera", "899")

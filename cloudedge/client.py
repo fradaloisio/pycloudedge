@@ -40,7 +40,8 @@ from .exceptions import (
     ValidationError
 )
 from .iot_parameters import (
-    get_parameter_name, 
+    IOT_PARAMETERS,
+    get_parameter_name,
     get_parameter_code_by_name, 
     format_parameter_value
 )
@@ -699,7 +700,13 @@ class CloudEdgeClient:
         return Timeout(total=remaining, connect=min(default, remaining), read=min(default, remaining))
 
     @_serialized
-    def _make_request(self, method: str, url: str, **kwargs) -> requests.Response:
+    def _make_request(self, method: str, url: str, retry: bool = True,
+                      **kwargs) -> requests.Response:
+        if not retry:
+            # Physical device actions must be sent at most once: if the
+            # device acts but the response is lost, an automatic retry
+            # would repeat the action (e.g. dispense food twice).
+            return self._request_once(method, url, **kwargs)
         return self._request_with_retry(
             method, url,
             _retry_deadline=getattr(self._request_context, "deadline", None),
@@ -708,6 +715,9 @@ class CloudEdgeClient:
 
     @retry_on_failure(max_attempts=3, delay=1.0)
     def _request_with_retry(self, method: str, url: str, **kwargs) -> requests.Response:
+        return self._request_once(method, url, **kwargs)
+
+    def _request_once(self, method: str, url: str, **kwargs) -> requests.Response:
         """Make HTTP request with retry logic and error handling.
 
         Retry classification (see utils.retry_on_failure): transport errors
@@ -812,7 +822,7 @@ class CloudEdgeClient:
                     "clientid": str(self.session_data.get("userID", ""))}
 
     def _make_openapi_request(self, path: str, action: str, params: Dict,
-                              headers: Dict) -> requests.Response:
+                              headers: Dict, retry: bool = True) -> requests.Response:
         """Check cloud errors even when HTTP succeeds; refresh rejected keys once.
 
         Never include the response body or signed URL in exceptions: they can
@@ -838,6 +848,7 @@ class CloudEdgeClient:
                     response = self._make_request(
                         "GET", f"{self.OPENAPI_BASE_URL}{path}", headers=headers,
                         params=signed_params, timeout=DEFAULT_TIMEOUT,
+                        retry=retry,
                     )
                     data = response.json()
                     if not isinstance(data, dict):
@@ -856,7 +867,7 @@ class CloudEdgeClient:
                 if denied:
                     now = time.monotonic()
                     last_refresh = getattr(self, "_last_openapi_auth_refresh", float("-inf"))
-                    if attempt == 0 and now - last_refresh >= 60:
+                    if retry and attempt == 0 and now - last_refresh >= 60:
                         self._last_openapi_auth_refresh = now
                         self._renew_openapi_credentials(device_id, last_refresh)
                         continue
@@ -2620,6 +2631,7 @@ class CloudEdgeClient:
         try:
             response = self._make_openapi_request(
                 "/openapi/device/config", "set", params, headers,
+                retry=not direct,
             )
             
             if response.status_code == 200:
@@ -2737,13 +2749,19 @@ class CloudEdgeClient:
         Returns:
             bool: ``True`` if successful.
         """
+        if not str(device_name).strip():
+            raise DeviceNotFoundError(
+                "Device name must not be empty for a device action",
+                details={"device_name": device_name},
+            )
         device = self.find_device_by_name(device_name)
         if not device:
             raise DeviceNotFoundError(f"Device '{device_name}' not found")
 
         action = str(action_name).strip()
         action_code = action if action.isdigit() else get_parameter_code_by_name(action)
-        if not action_code or not 800 <= int(action_code) <= 899:
+        if (not action_code or action_code not in IOT_PARAMETERS
+                or not 800 <= int(action_code) <= 899):
             raise ConfigurationError(
                 f"Unknown or non-action parameter: {action_name}",
                 details={"parameter_name": action_name, "device": device_name},

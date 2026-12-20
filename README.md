@@ -540,7 +540,7 @@ config = client.get_device_config("ABC123456789")
 config = client.get_device_config("ABC123456789", ["167", "103", "106"])
 ```
 
-##### `set_device_config(device_serial: str, parameters: Dict[str, Any], direct: bool = False) -> bool`
+##### `set_device_config(device_serial: str, parameters: Dict[str, Any], auto_wake: bool = True, device_id: Optional[Union[int, str]] = None, direct: bool = False) -> bool`
 
 Set device configuration parameters using parameter codes. Ordinary writes
 use `target=server`; pass `direct=True` for 800-series action codes that must
