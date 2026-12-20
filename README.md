@@ -540,9 +540,11 @@ config = client.get_device_config("ABC123456789")
 config = client.get_device_config("ABC123456789", ["167", "103", "106"])
 ```
 
-##### `set_device_config(device_serial: str, parameters: Dict[str, Any]) -> bool`
+##### `set_device_config(device_serial: str, parameters: Dict[str, Any], auto_wake: bool = True, device_id: Optional[Union[int, str]] = None, direct: bool = False) -> bool`
 
-Set device configuration parameters using parameter codes.
+Set device configuration parameters using parameter codes. Ordinary writes
+use `target=server`; pass `direct=True` for 800-series action codes that must
+reach the device instead of only being stored server-side.
 
 ```python
 # Set multiple parameters
@@ -573,6 +575,31 @@ success = client.set_device_parameter("Front Door Camera", "FRONT_LIGHT_SWITCH",
 
 # Set motion sensitivity
 success = client.set_device_parameter("Front Door Camera", "MOTION_DET_SENSITIVITY", 75)
+```
+
+##### `send_device_action(device_name: str, action_name: str, value: Union[int, str, float] = 1) -> bool`
+
+Send an 800-series action directly to the device, omitting `target=server`
+as the official app does.
+
+```python
+success = client.send_device_action("Pet Camera", "PET_FEED", 1)
+```
+
+##### `trigger_pet_feed(device_name: str) -> bool`
+
+Trigger manual feeding on a thrower-style pet camera (`PET_FEED`, 845).
+
+```python
+success = client.trigger_pet_feed("Pet Camera")
+```
+
+##### `dispense_pet_food(device_name: str, portions: int = 1) -> bool`
+
+Dispense portions on a portion feeder (`PET_FEED_2`, 850).
+
+```python
+success = client.dispense_pet_food("Pet Feeder", portions=2)
 ```
 
 ##### `get_device_info(device_name: str, include_config: bool = True) -> Optional[Dict]`

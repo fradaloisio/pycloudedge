@@ -867,12 +867,12 @@ IOT_PARAMETERS = {
         "description": "Receptacle switch"
     },
     "841": {
-        "name": "PET_FEEDER_STATUS",
-        "description": "Pet feeder status"
+        "name": "START_PTZ_2",
+        "description": "Start secondary PTZ movement"
     },
     "842": {
-        "name": "PET_FEEDER_CONTROL",
-        "description": "Pet feeder control"
+        "name": "STOP_PTZ_2",
+        "description": "Stop secondary PTZ movement"
     },
     "843": {
         "name": "PET_SOUND_SET",
@@ -880,11 +880,11 @@ IOT_PARAMETERS = {
     },
     "844": {
         "name": "PET_FEED_CALL",
-        "description": "Pet feed call"
+        "description": "Play pet feeding call"
     },
     "845": {
         "name": "PET_FEED",
-        "description": "Pet feed"
+        "description": "Trigger manual pet feeding"
     },
     "846": {
         "name": "JINGLE_AUTO_ADD_DEVICE",
@@ -904,7 +904,7 @@ IOT_PARAMETERS = {
     },
     "850": {
         "name": "PET_FEED_2",
-        "description": "Pet feed 2"
+        "description": "Dispense pet food portions"
     },
     "851": {
         "name": "CAMERA_CONTROL",
@@ -1072,9 +1072,19 @@ def get_parameter_description(code: str) -> str:
         return param_info["description"]
     return f"Unknown parameter {code}"
 
+# Names used by earlier pycloudedge releases for codes whose meanings were
+# later corrected.  Keep them resolvable so existing callers do not break.
+PARAMETER_ALIASES = {
+    "PET_FEEDER_STATUS": "841",
+    "PET_FEEDER_CONTROL": "842",
+}
+
+
 def get_parameter_code_by_name(param_name: str) -> str:
     """Get IoT parameter code by human readable name."""
     param_name = param_name.upper().strip()
+    if param_name in PARAMETER_ALIASES:
+        return PARAMETER_ALIASES[param_name]
     for code, info in IOT_PARAMETERS.items():
         if info["name"] == param_name:
             return code

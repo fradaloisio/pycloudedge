@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Add direct 800-series device actions. `send_device_action()` omits
+  `target=server`, matching the official app, so action codes reach the
+  device instead of only updating server-side configuration.
+- Add `trigger_pet_feed()` for thrower-style pet cameras (`PET_FEED`, 845)
+  and `dispense_pet_food()` for portion feeders (`PET_FEED_2`, 850).
+- Correct IoT codes 841/842 to `START_PTZ_2`/`STOP_PTZ_2`; the former
+  `PET_FEEDER_STATUS`/`PET_FEEDER_CONTROL` names remain lookup aliases.
+
 ## 0.4.0
 
 ### SD card playback and video passwords
