@@ -2510,6 +2510,7 @@ class CloudEdgeClient:
         parameters: Dict[str, Any],
         auto_wake: bool = True,
         device_id: Optional[Union[int, str]] = None,
+        direct: bool = False,
     ) -> bool:
         """Set device configuration parameters.
 
@@ -2526,6 +2527,10 @@ class CloudEdgeClient:
                 issuing the command (default ``True``).
             device_id (int | str | None): Numeric device ID used by the
                 secondary wake method.  Ignored when *auto_wake* is ``False``.
+            direct (bool): Send the command directly to the device by
+                omitting ``target=server``.  The official app uses this
+                form for 800-series action codes; the default form stores
+                configuration values server-side.
 
         Returns:
             bool: ``True`` if successful.
@@ -2556,10 +2561,15 @@ class CloudEdgeClient:
                     details={"device_serial": device_serial},
                 )
 
-        return self._set_device_config(device_serial, parameters)
+        return self._set_device_config(device_serial, parameters, direct=direct)
 
     @_serialized
-    def _set_device_config(self, device_serial: str, parameters: Dict[str, Any]) -> bool:
+    def _set_device_config(
+        self,
+        device_serial: str,
+        parameters: Dict[str, Any],
+        direct: bool = False,
+    ) -> bool:
         """Send the command atomically; the optional wake wait runs unlocked."""
         if not self.session_data:
             raise AuthenticationError("Not authenticated - call authenticate() first")
@@ -2590,13 +2600,16 @@ class CloudEdgeClient:
         params_json = json.dumps(iot_params)
         params_b64 = base64.b64encode(params_json.encode()).decode()
         
-        # Build request parameters
+        # Build request parameters.  Direct action commands omit
+        # target=server so the cloud forwards them to the device instead
+        # of only storing the value in the server-side configuration.
         params = {
             'action': 'set',
             'deviceid': formatted_sn,
-            'target': 'server',
             'params': params_b64
         }
+        if not direct:
+            params['target'] = 'server'
         
         headers = {
             "Accept": "*/*",
@@ -2700,7 +2713,92 @@ class CloudEdgeClient:
             self._log(f"Set {param_display} = {formatted_value} on device '{device_name}'")
 
         return success
-        
+
+    def send_device_action(
+        self,
+        device_name: str,
+        action_name: str,
+        value: Union[int, str, float] = 1,
+        auto_wake: bool = True,
+    ) -> bool:
+        """Send an 800-series action directly to a device.
+
+        Unlike ordinary configuration writes, action codes must omit
+        ``target=server`` or the cloud stores the value without forwarding
+        the action to the device.  This is the form the official app uses
+        for actions such as ``PET_FEED`` (845).
+
+        Args:
+            device_name (str): Device name.
+            action_name (str): Action parameter name or numeric code.
+            value (int | str | float): Action payload.
+            auto_wake (bool): Wake a dormant camera before sending.
+
+        Returns:
+            bool: ``True`` if successful.
+        """
+        device = self.find_device_by_name(device_name)
+        if not device:
+            raise DeviceNotFoundError(f"Device '{device_name}' not found")
+
+        action = str(action_name).strip()
+        action_code = action if action.isdigit() else get_parameter_code_by_name(action)
+        if not action_code or not 800 <= int(action_code) <= 899:
+            raise ConfigurationError(
+                f"Unknown or non-action parameter: {action_name}",
+                details={"parameter_name": action_name, "device": device_name},
+            )
+
+        success = self.set_device_config(
+            device['serial_number'],
+            {action_code: value},
+            auto_wake=auto_wake,
+            device_id=device.get('device_id'),
+            direct=True,
+        )
+        if success:
+            self._log(
+                f"Sent action {get_parameter_name(action_code)} = {value} "
+                f"to device '{device_name}'"
+            )
+        return success
+
+    def trigger_pet_feed(
+        self,
+        device_name: str,
+        auto_wake: bool = True,
+    ) -> bool:
+        """Trigger manual feeding on a pet camera (``PET_FEED``, 845)."""
+        return self.send_device_action(
+            device_name,
+            "PET_FEED",
+            1,
+            auto_wake=auto_wake,
+        )
+
+    def dispense_pet_food(
+        self,
+        device_name: str,
+        portions: int = 1,
+        auto_wake: bool = True,
+    ) -> bool:
+        """Dispense portions on a portion feeder (``PET_FEED_2``, 850).
+
+        Portion feeders expect a JSON string such as ``{"parts":1}``.
+        Thrower-style pet cameras use :meth:`trigger_pet_feed` instead.
+        """
+        if isinstance(portions, bool) or not isinstance(portions, int) or portions < 1:
+            raise ConfigurationError(
+                "Portions must be a positive integer",
+                details={"portions": portions, "device": device_name},
+            )
+        return self.send_device_action(
+            device_name,
+            "PET_FEED_2",
+            json.dumps({"parts": portions}, separators=(",", ":")),
+            auto_wake=auto_wake,
+        )
+
     def get_device_info(self, device_name: str, include_config: bool = True) -> Dict:
         """
         Get comprehensive device information including status and configuration.
