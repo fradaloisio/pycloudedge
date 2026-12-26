@@ -20,6 +20,7 @@ If you find this library useful, consider supporting its development! Your contr
 - 🔍 **Device Search** - Find devices by name with fuzzy matching across all homes
 - 📝 **Comprehensive Logging** - Debug mode for troubleshooting
 - 💾 **Session Caching** - Automatic session persistence to avoid repeated logins
+- **Direct device actions** - Trigger a supported pet camera explicitly. Direct commands are off by default.
 - **P2P streaming** - Watch live video and optionally [list and play SD card recordings](#live-view-and-optional-sd-card-playback) on supported cameras.
 
 ## Installation
@@ -751,18 +752,18 @@ mypy cloudedge/
 
 ### Building and Publishing
 
-See [Release preparation](RELEASE.md) for the 0.4.0 build and installed
+See [Release preparation](RELEASE.md) for the 0.5.0 build and installed
 artifact checks.
 The version comes from Git tags through `setuptools_scm`; do not edit the
 generated `cloudedge/_version.py` file.
 
 ```bash
 # Prepare a local candidate before creating the release tag; this does not publish.
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.4.0 python -m build --outdir dist-staging/0.4.0
-python -m twine check --strict dist-staging/0.4.0/*
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.5.0 python -m build --outdir dist-staging/0.5.0
+python -m twine check --strict dist-staging/0.5.0/*
 ```
 
-After release approval, create the `v0.4.0` tag on the approved commit, build
+After release approval, create the `v0.5.0` tag on the approved commit, build
 again from a clean checkout of that tag without the version override, and
 validate those artifacts before uploading:
 

@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+### Direct device actions
+
+Thanks to @bedmndsn for implementing direct device actions in [#24](https://github.com/fradaloisio/pycloudedge/pull/24) and testing treat dispensing on a pet camera.
 
 - Add direct 800-series device actions. `send_device_action()` omits
   `target=server`, matching the official app, so action codes reach the
@@ -10,7 +14,10 @@
 - Accept `START_PTZ_2` and `STOP_PTZ_2` as aliases for codes 841 and 842.
   Keep the original table names to preserve Home Assistant sensor IDs.
 - Skip redirects and automatic retries for direct actions. The experimental
-  850 command sends an integer portion count.
+  850 command sends an integer portion count and is unverified on hardware.
+- Replace captured device and network values in streaming tests with sample data.
+
+Existing configuration writes and live streams keep their current behavior. Python 3.10 or newer is required.
 
 ## 0.4.0
 

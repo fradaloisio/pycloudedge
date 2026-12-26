@@ -62,7 +62,7 @@ def _stun_attributes(message):
 def test_xts_ice_binding_request_matches_android_wire_format():
     transaction_id = bytes.fromhex("ffca8ecd7f63bed25c9e5549")
     request = _build_xts_ice_binding_request(
-        "0e17b3c5", "257130a3", "camera-password", transaction_id
+        "local001", "peer0001", "camera-password", transaction_id
     )
 
     assert struct.unpack_from(">H", request, 0)[0] == BINDING_REQUEST
@@ -73,8 +73,8 @@ def test_xts_ice_binding_request_matches_android_wire_format():
         (ATTR_USE_CANDIDATE, b""),
         (ATTR_ICE_CONTROLLING, b"\x00" * 8),
         (ATTR_SOFTWARE, XTS_ICE_SOFTWARE),
-        (ATTR_USERNAME, b"257130a3"),
-        (ATTR_USERNAME, b"257130a3:0e17b3c5"),
+        (ATTR_USERNAME, b"peer0001"),
+        (ATTR_USERNAME, b"peer0001:local001"),
     ]
     assert _stun_attributes(request)[-1][0] == ATTR_MESSAGE_INTEGRITY
 
@@ -97,25 +97,25 @@ def test_vvp_start_live_tail_matches_android_wire_format():
     packet = build_vvp_packet(
         cmd=VVP_CMD_START_LIVE,
         seq=0,
-        host_key="f27e4ab4f344f2b50dfdfbb7f5da0757",
+        host_key="test-only-host-key-0000000000000",
         param=8,
         video_id=105,
-        licence_id="ppsl24c26614e48746ef",
+        licence_id="00000000000000000001",
     )
 
-    assert packet[0x10:0x30] == b"6e83e466a456e0b5ec3f546e785fa641"
+    assert packet[0x10:0x30] == b"409e3da5397cc2b1290722af7030d743"
     assert packet[0x30:] == bytes.fromhex("000000080000000069000000")
 
 
 def test_xts_sdp_uses_dedicated_media_socket_like_android_client():
     sdp = _build_xts_sdp_offer(
-        ice_ufrag="0e17b3c5",
-        ice_pwd="6337191b3c50caf3561bd64a",
+        ice_ufrag="local001",
+        ice_pwd="fake-password-for-tests",
         local_ips=["10.0.2.16", "10.215.173.1"],
         peer_local_port=42510,
-        peer_mapped_ip="79.19.244.115",
+        peer_mapped_ip="192.0.2.45",
         peer_mapped_port=63771,
-        relay_ip="172.238.239.34",
+        relay_ip="203.0.113.12",
         relay_port=36218,
         remote=False,
     )
@@ -123,13 +123,13 @@ def test_xts_sdp_uses_dedicated_media_socket_like_android_client():
     assert sdp == (
         "n=0 0 0 0 0\n"
         "a=transport:auto\n"
-        "a=ice-ufrag:0e17b3c5\n"
-        "a=ice-pwd:6337191b3c50caf3561bd64a\n"
+        "a=ice-ufrag:local001\n"
+        "a=ice-pwd:fake-password-for-tests\n"
         "m=audio 36218 RTP / AVP 0\n"
-        "c=IN IP4 172.238.239.34\n"
+        "c=IN IP4 203.0.113.12\n"
         "a=candidate:Ha000210 1 UDP 1694498815 10.0.2.16 42510 typ host\n"
         "a=candidate:Had7ad01 1 UDP 1694498815 10.215.173.1 42510 typ host\n"
-        "a=candidate:Sa000210 1 UDP 1862270975 79.19.244.115 63771 typ srflx\n"
+        "a=candidate:Sa000210 1 UDP 1862270975 192.0.2.45 63771 typ srflx\n"
     )
     assert "candidate:R" not in sdp
 
@@ -172,7 +172,7 @@ def test_public_udp_peer_is_direct_after_ice_nomination():
     assert _is_direct_peer_path(
         remote=False,
         via_turn=False,
-        peer_ip="79.19.244.115",
+        peer_ip="192.0.2.45",
         turn_server_ip="18.133.62.87",
     )
 
@@ -181,13 +181,13 @@ def test_relayed_or_forced_remote_peer_is_not_direct():
     assert not _is_direct_peer_path(
         remote=False,
         via_turn=True,
-        peer_ip="79.19.244.115",
+        peer_ip="192.0.2.45",
         turn_server_ip="18.133.62.87",
     )
     assert not _is_direct_peer_path(
         remote=True,
         via_turn=False,
-        peer_ip="79.19.244.115",
+        peer_ip="192.0.2.45",
         turn_server_ip="18.133.62.87",
     )
     assert not _is_direct_peer_path(
