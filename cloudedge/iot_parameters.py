@@ -868,11 +868,11 @@ IOT_PARAMETERS = {
     },
     "841": {
         "name": "PET_FEEDER_STATUS",
-        "description": "Pet feeder status"
+        "description": "Start secondary PTZ movement"
     },
     "842": {
         "name": "PET_FEEDER_CONTROL",
-        "description": "Pet feeder control"
+        "description": "Stop secondary PTZ movement"
     },
     "843": {
         "name": "PET_SOUND_SET",
@@ -880,11 +880,11 @@ IOT_PARAMETERS = {
     },
     "844": {
         "name": "PET_FEED_CALL",
-        "description": "Pet feed call"
+        "description": "Play pet feeding call"
     },
     "845": {
         "name": "PET_FEED",
-        "description": "Pet feed"
+        "description": "Trigger manual pet feeding"
     },
     "846": {
         "name": "JINGLE_AUTO_ADD_DEVICE",
@@ -904,7 +904,7 @@ IOT_PARAMETERS = {
     },
     "850": {
         "name": "PET_FEED_2",
-        "description": "Pet feed 2"
+        "description": "Dispense pet food portions"
     },
     "851": {
         "name": "CAMERA_CONTROL",
@@ -1072,9 +1072,19 @@ def get_parameter_description(code: str) -> str:
         return param_info["description"]
     return f"Unknown parameter {code}"
 
+# Home Assistant uses the original table names in sensor unique IDs.
+# Accept the corrected secondary PTZ names without changing those IDs.
+PARAMETER_ALIASES = {
+    "START_PTZ_2": "841",
+    "STOP_PTZ_2": "842",
+}
+
+
 def get_parameter_code_by_name(param_name: str) -> str:
     """Get IoT parameter code by human readable name."""
     param_name = param_name.upper().strip()
+    if param_name in PARAMETER_ALIASES:
+        return PARAMETER_ALIASES[param_name]
     for code, info in IOT_PARAMETERS.items():
         if info["name"] == param_name:
             return code

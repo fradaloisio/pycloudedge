@@ -540,9 +540,11 @@ config = client.get_device_config("ABC123456789")
 config = client.get_device_config("ABC123456789", ["167", "103", "106"])
 ```
 
-##### `set_device_config(device_serial: str, parameters: Dict[str, Any]) -> bool`
+##### `set_device_config(device_serial: str, parameters: Dict[str, Any], auto_wake: bool = True, device_id: Optional[Union[int, str]] = None, direct: bool = False) -> bool`
 
-Set device configuration parameters using parameter codes.
+Set device configuration parameters using parameter codes. Ordinary writes
+use `target=server`; pass `direct=True` for 800-series action codes that must
+reach the device instead of only being stored server-side.
 
 ```python
 # Set multiple parameters
@@ -573,6 +575,36 @@ success = client.set_device_parameter("Front Door Camera", "FRONT_LIGHT_SWITCH",
 
 # Set motion sensitivity
 success = client.set_device_parameter("Front Door Camera", "MOTION_DET_SENSITIVITY", 75)
+```
+
+##### `send_device_action(device_name: str, action_name: str, value: Union[int, str, float] = 1) -> bool`
+
+Send an 800-series action directly to the device, omitting `target=server`
+as the official app does. Direct writes use the cloud API and do not follow
+HTTP redirects or automatically retry. If delivery is uncertain, check the device
+before sending another physical command.
+
+```python
+success = client.send_device_action("Pet Camera", "PET_FEED", 1)
+```
+
+##### `trigger_pet_feed(device_name: str) -> bool`
+
+Trigger manual feeding on a thrower-style pet camera (`PET_FEED`, 845).
+
+```python
+success = client.trigger_pet_feed("Pet Camera")
+```
+
+##### `dispense_pet_food(device_name: str, portions: int = 1) -> bool`
+
+Dispense portions on a portion feeder (`PET_FEED_2`, 850). **Experimental.**
+The portion count is a positive integer, following the
+[CloudPlus command table](https://github.com/ajeanney/Ha-CloudEdge-Meari/blob/1496be3d5e6deac6e8e67a28ef5d356d93cf021a/custom_components/cloudplus/meari_commands.py#L273).
+This format has not been verified on a physical portion feeder.
+
+```python
+success = client.dispense_pet_food("Pet Feeder", portions=2)
 ```
 
 ##### `get_device_info(device_name: str, include_config: bool = True) -> Optional[Dict]`

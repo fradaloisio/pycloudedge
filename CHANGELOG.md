@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add direct 800-series device actions. `send_device_action()` omits
+  `target=server`, matching the official app, so action codes reach the
+  device instead of only updating server-side configuration.
+- Add `trigger_pet_feed()` for thrower-style pet cameras (`PET_FEED`, 845)
+  and `dispense_pet_food()` for portion feeders (`PET_FEED_2`, 850).
+- Accept `START_PTZ_2` and `STOP_PTZ_2` as aliases for codes 841 and 842.
+  Keep the original table names to preserve Home Assistant sensor IDs.
+- Skip redirects and automatic retries for direct actions. The experimental
+  850 command sends an integer portion count.
+
 ## 0.4.0
 
 ### SD card playback and video passwords
