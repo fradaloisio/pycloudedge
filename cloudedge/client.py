@@ -706,7 +706,15 @@ class CloudEdgeClient:
             # Physical device actions must be sent at most once: if the
             # device acts but the response is lost, an automatic retry
             # would repeat the action (e.g. dispense food twice).
-            return self._request_once(method, url, **kwargs)
+            # Requests follows redirects independently of the retry decorator.
+            kwargs["allow_redirects"] = False
+            response = self._request_once(method, url, **kwargs)
+            if 300 <= response.status_code < 400:
+                raise NetworkError(
+                    f"Direct action returned HTTP {response.status_code} redirect. "
+                    "Delivery is unknown."
+                )
+            return response
         return self._request_with_retry(
             method, url,
             _retry_deadline=getattr(self._request_context, "deadline", None),
@@ -715,9 +723,6 @@ class CloudEdgeClient:
 
     @retry_on_failure(max_attempts=3, delay=1.0)
     def _request_with_retry(self, method: str, url: str, **kwargs) -> requests.Response:
-        return self._request_once(method, url, **kwargs)
-
-    def _request_once(self, method: str, url: str, **kwargs) -> requests.Response:
         """Make HTTP request with retry logic and error handling.
 
         Retry classification (see utils.retry_on_failure): transport errors
@@ -726,6 +731,10 @@ class CloudEdgeClient:
         immediately. A 429 response is raised as :class:`RateLimitError`
         carrying the server's ``Retry-After`` hint, never slept out here.
         """
+        return self._request_once(method, url, **kwargs)
+
+    def _request_once(self, method: str, url: str, **kwargs) -> requests.Response:
+        """Send a request with the shared timeout and HTTP error handling."""
         # Never issue a request without a timeout: a hung connection would
         # otherwise block the caller (and its thread) forever.
         kwargs['timeout'] = self._http_timeout(kwargs.get('timeout', DEFAULT_TIMEOUT))
@@ -2802,7 +2811,7 @@ class CloudEdgeClient:
     ) -> bool:
         """Dispense portions on a portion feeder (``PET_FEED_2``, 850).
 
-        Portion feeders expect a JSON string such as ``{"parts":1}``.
+        The experimental 850 action sends an integer portion count.
         Thrower-style pet cameras use :meth:`trigger_pet_feed` instead.
         """
         if isinstance(portions, bool) or not isinstance(portions, int) or portions < 1:
@@ -2813,7 +2822,7 @@ class CloudEdgeClient:
         return self.send_device_action(
             device_name,
             "PET_FEED_2",
-            json.dumps({"parts": portions}, separators=(",", ":")),
+            portions,
             auto_wake=auto_wake,
         )
 

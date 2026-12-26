@@ -7,8 +7,10 @@
   device instead of only updating server-side configuration.
 - Add `trigger_pet_feed()` for thrower-style pet cameras (`PET_FEED`, 845)
   and `dispense_pet_food()` for portion feeders (`PET_FEED_2`, 850).
-- Correct IoT codes 841/842 to `START_PTZ_2`/`STOP_PTZ_2`; the former
-  `PET_FEEDER_STATUS`/`PET_FEEDER_CONTROL` names remain lookup aliases.
+- Accept `START_PTZ_2` and `STOP_PTZ_2` as aliases for codes 841 and 842.
+  Keep the original table names to preserve Home Assistant sensor IDs.
+- Skip redirects and automatic retries for direct actions. The experimental
+  850 command sends an integer portion count.
 
 ## 0.4.0
 

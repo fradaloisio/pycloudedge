@@ -580,7 +580,9 @@ success = client.set_device_parameter("Front Door Camera", "MOTION_DET_SENSITIVI
 ##### `send_device_action(device_name: str, action_name: str, value: Union[int, str, float] = 1) -> bool`
 
 Send an 800-series action directly to the device, omitting `target=server`
-as the official app does.
+as the official app does. Direct writes use the cloud API and do not follow
+HTTP redirects or automatically retry. If delivery is uncertain, check the device
+before sending another physical command.
 
 ```python
 success = client.send_device_action("Pet Camera", "PET_FEED", 1)
@@ -596,7 +598,10 @@ success = client.trigger_pet_feed("Pet Camera")
 
 ##### `dispense_pet_food(device_name: str, portions: int = 1) -> bool`
 
-Dispense portions on a portion feeder (`PET_FEED_2`, 850).
+Dispense portions on a portion feeder (`PET_FEED_2`, 850). **Experimental.**
+The portion count is a positive integer, following the
+[CloudPlus command table](https://github.com/ajeanney/Ha-CloudEdge-Meari/blob/1496be3d5e6deac6e8e67a28ef5d356d93cf021a/custom_components/cloudplus/meari_commands.py#L273).
+This format has not been verified on a physical portion feeder.
 
 ```python
 success = client.dispense_pet_food("Pet Feeder", portions=2)

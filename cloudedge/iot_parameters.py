@@ -867,11 +867,11 @@ IOT_PARAMETERS = {
         "description": "Receptacle switch"
     },
     "841": {
-        "name": "START_PTZ_2",
+        "name": "PET_FEEDER_STATUS",
         "description": "Start secondary PTZ movement"
     },
     "842": {
-        "name": "STOP_PTZ_2",
+        "name": "PET_FEEDER_CONTROL",
         "description": "Stop secondary PTZ movement"
     },
     "843": {
@@ -1072,11 +1072,11 @@ def get_parameter_description(code: str) -> str:
         return param_info["description"]
     return f"Unknown parameter {code}"
 
-# Names used by earlier pycloudedge releases for codes whose meanings were
-# later corrected.  Keep them resolvable so existing callers do not break.
+# Home Assistant uses the original table names in sensor unique IDs.
+# Accept the corrected secondary PTZ names without changing those IDs.
 PARAMETER_ALIASES = {
-    "PET_FEEDER_STATUS": "841",
-    "PET_FEEDER_CONTROL": "842",
+    "START_PTZ_2": "841",
+    "STOP_PTZ_2": "842",
 }
 
 
