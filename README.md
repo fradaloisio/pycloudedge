@@ -251,6 +251,25 @@ except (SdCardError, TimeoutError) as exc:
   Unmatched messages go to `on_vvp_message`.
 
 
+### Older cameras (experimental)
+
+Some cameras, many of them battery cameras and doorbells of 2020 and 2021, do
+not answer the signaling of newer ones. The cloud lists them with
+`deviceP2P: "ppcs"`, and `uses_ppcs(device)` returns `True` for them.
+`create_streamer()` then connects over PPCS, the connection these cameras were
+built for. The callbacks are the same. All other cameras are not affected.
+
+- Live view only: no SD card playback, and `send_vvp_command()`, `remote` and
+  `keepalive` have no effect.
+- The camera must be reachable directly over UDP, as on the same network.
+  Relays are not supported.
+- PPCS only scrambles what it carries, video included. A camera that sends no
+  video after the first request gets others with the camera's host key in an
+  HTTP Basic header, as for the SD card requests above.
+- No such camera was at hand during development. The code follows other open
+  source clients and is tested against a simulated camera. With debug logging,
+  the lines with `PPCS` tell how far a connection gets.
+
 ## Quick Start
 
 ### Basic Usage
@@ -832,6 +851,10 @@ Contributions are welcome! Please feel free to submit a Pull Request. For major 
 ## License
 
 This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
+
+`cloudedge/p2p/ppcs.py` is adapted from
+[Ha-CloudEdge-Meari](https://github.com/ajeanney/Ha-CloudEdge-Meari) by Anthony
+Jeanney, under the MIT license included in that file.
 
 ## Disclaimer
 

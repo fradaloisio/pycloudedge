@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -47,9 +48,11 @@ from .turn_client import (
     ATTR_XOR_PEER_ADDRESS,
 )
 from .kcp_tunnel import KcpTunnel, parse_kcp_segments, parse_iva_frame
+from .ppcs import CONTROL_CHANNEL, MEDIA_CHANNEL, MediaParser, PpcsTransport
+from .sd_card import VVP_CMD_HTTP, VVP_CMD_HTTP_REPLY, build_http_request
 from ..client import CLOUDEDGE_PROFILE, CloudEdgeClient
 from ..exceptions import AuthenticationError
-from ..stream_profiles import select_default_live_stream_id
+from ..stream_profiles import select_default_live_stream_id, uses_ppcs
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -102,6 +105,15 @@ _ICE_KEEPALIVE_INTERVAL = 30.0
 # failed renewal attempt after 5 s.
 _TURN_RENEWAL_DEFER = 60.0
 _TURN_RENEWAL_RETRY = 5.0
+# Older cameras (PPCS). A sleeping one can be found only once it is awake.
+_PPCS_CONNECT_TIMEOUT = 60.0
+_PPCS_START_RETRY = 5.0
+_PPCS_HEARTBEAT_INTERVAL = 10.0
+_PPCS_FRAME_TYPES = {
+    MediaParser.IFRAME: STREAM_TYPE_IFRAME,
+    MediaParser.PFRAME: STREAM_TYPE_PFRAME,
+    MediaParser.AUDIO: STREAM_TYPE_AUDIO,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -928,6 +940,11 @@ class P2PStreamer:
     it is on unless the ``CLOUDEDGE_P2P_KEEPALIVE`` environment variable is
     ``0``/``false``/``no``/``off``, so live A/B tests can switch it off
     without code changes.
+
+    Older cameras, for which :func:`~cloudedge.stream_profiles.uses_ppcs` is
+    true, are reached over PPCS instead (see ``ppcs.py``). They only stream
+    live view: ``send_vvp_command`` finds no session, and ``remote`` and
+    ``keepalive`` have no effect.
     """
 
     def __init__(
@@ -1288,6 +1305,16 @@ class P2PStreamer:
                         exc,
                     )
 
+            ppcs = self._ppcs_transport()
+            if ppcs is not None:
+                try:
+                    self._do_ppcs_stream(ppcs)
+                except AuthenticationError:
+                    raise
+                except Exception as exc:
+                    _LOGGER.error("P2P session error: %s", exc)
+                return (self._video_count, self._total_bytes)
+
             signaling_candidates = _resolve_signaling_candidates(
                 self._api, self._device
             )
@@ -1357,6 +1384,165 @@ class P2PStreamer:
                     self.on_disconnect()
                 except Exception:
                     pass
+
+    # ------------------------------------------------------------------
+    # Older cameras (PPCS)
+    # ------------------------------------------------------------------
+
+    def _ppcs_transport(self) -> PpcsTransport | None:
+        """The connection of an older camera, None for all other cameras."""
+        if not uses_ppcs(self._device):
+            return None
+        try:
+            return PpcsTransport(self._device.get("p2p_init"), self._device_uuid)
+        except ValueError as exc:
+            _LOGGER.warning(
+                "%s is listed as an older (PPCS) camera, but %s; "
+                "trying the connection of newer cameras",
+                self._sn_num,
+                exc,
+            )
+            return None
+
+    def _wake_ppcs_camera(self) -> None:
+        """Wake the camera unless it is awake: here no signaling does it."""
+        try:
+            if self._api.get_device_online_status(self._sn_num) == "online":
+                return
+        except AuthenticationError:
+            raise
+        except Exception as exc:
+            _LOGGER.debug("Status of %s unknown: %s", self._sn_num, exc)
+        try:
+            self._api.wake_device(self._sn_num, self._device.get("device_id"))
+        except AuthenticationError:
+            raise
+        except Exception as exc:  # it may be awake all the same
+            _LOGGER.debug("Could not wake %s: %s", self._sn_num, exc)
+
+    def _do_ppcs_stream(self, transport: PpcsTransport) -> None:
+        """Stream live view over PPCS until the camera or the caller ends it."""
+        host_key = self._vvp_key()
+        auth_flag = self._vvp_auth_flag()
+        sequence = itertools.count()
+        # The app does not sign the licence id for these cameras. Some (seen
+        # with firmware 1.4.0) take the request and stay silent, so retries
+        # go through what else may start them: an HTTP request on the same
+        # channel, which another client for older cameras sends and repeats,
+        # and the licence id, which newer cameras want. No such camera was at
+        # hand to tell which it is.
+        ways = itertools.cycle(
+            itertools.product((None, self._get_vvp_licence_id()), (False, True))
+        )
+        licence_id, with_http = next(ways)
+        http_request = build_http_request("/devices/storage", {}, host_key, "GET")
+
+        def send(command: int, video_id: int = 0) -> None:
+            packet = build_vvp_packet(
+                cmd=command,
+                seq=next(sequence),
+                host_key=host_key,
+                video_id=video_id,
+                licence_id=licence_id,
+                auth_flag=auth_flag,
+            )
+            transport.send(CONTROL_CHANNEL, packet)
+            if with_http and command != VVP_CMD_STOP:
+                packet = build_vvp_command(
+                    VVP_CMD_HTTP,
+                    next(sequence),
+                    host_key,
+                    http_request,
+                    licence_id=licence_id,
+                    auth_flag=auth_flag,
+                )
+                transport.send(CONTROL_CHANNEL, packet)
+
+        connected = False
+        try:
+            self._wake_ppcs_camera()
+            connected = transport.connect(_PPCS_CONNECT_TIMEOUT, lambda: self._running)
+            if not connected:
+                return
+            media = MediaParser()
+            started = time.monotonic()
+            asked_at = heartbeat_at = last_video_time = None
+            answered = False
+            while self._running and not transport.closed:
+                now = time.monotonic()
+                idle = now - (last_video_time or started)
+                if idle > (
+                    _VIDEO_STALL_END_SESSION if last_video_time else _FIRST_VIDEO_TIMEOUT
+                ):
+                    _LOGGER.info("No video for %.0fs; ending session", idle)
+                    break
+                # Like the app, never repeat the request while video flows.
+                if asked_at is None or min(idle, now - asked_at) >= _PPCS_START_RETRY:
+                    if asked_at is not None and not answered:
+                        licence_id, with_http = next(ways)
+                    send(VVP_CMD_START_LIVE, self._video_id)
+                    _LOGGER.debug(
+                        "Asked for live view over PPCS (video_id=%d, licence id %s, "
+                        "%s HTTP request)",
+                        self._video_id,
+                        "signed" if licence_id else "left out",
+                        "with" if with_http else "without",
+                    )
+                    asked_at = now
+                    heartbeat_at = now + _PPCS_HEARTBEAT_INTERVAL
+                if now >= heartbeat_at:
+                    send(VVP_CMD_HEARTBEAT)
+                    heartbeat_at = now + _PPCS_HEARTBEAT_INTERVAL
+
+                for channel, data in transport.poll(0.1):
+                    if channel != MEDIA_CHANNEL:
+                        self._log_ppcs_reply(data)
+                        continue
+                    if not answered:
+                        answered = True
+                        if self.on_login:
+                            self.on_login()
+                    for frame in media.feed(data):
+                        if self._deliver_ppcs_frame(*frame):
+                            last_video_time = time.monotonic()
+            if self._running and not answered:
+                _LOGGER.warning(
+                    "%s accepted the PPCS connection but sent no media", self._sn_num
+                )
+        finally:
+            if connected and not transport.closed:
+                send(VVP_CMD_STOP)
+            transport.close()
+
+    @staticmethod
+    def _log_ppcs_reply(data: bytes) -> None:
+        """Note what a camera answers: it may tell why there is no video."""
+        if data[:4] != VVP_MAGIC.to_bytes(4, "big"):
+            return  # the rest of a longer one
+        command = int.from_bytes(data[12:16], "big")
+        # Only the status of HTTP replies: the rest may be private.
+        status = data[52:68] if command == VVP_CMD_HTTP_REPLY else b""
+        _LOGGER.debug(
+            "PPCS camera replied 0x%04x, %d bytes %r", command, len(data), status
+        )
+
+    def _deliver_ppcs_frame(
+        self, ppcs_type: int, timestamp_ms: int, media: bytes
+    ) -> bool:
+        """Hand a frame to the callbacks; True for video."""
+        frame_type = _PPCS_FRAME_TYPES.get(ppcs_type)
+        if frame_type is None:
+            return False
+        video = frame_type != STREAM_TYPE_AUDIO
+        if video:
+            self._video_count += 1
+            self._total_bytes += len(media)
+        callback = self.on_video if video else self.on_audio
+        if callback:
+            callback(media)
+        if self.on_frame:
+            self.on_frame(StreamFrame(frame_type, media, timestamp_ms, STREAM_ID_LIVE))
+        return video
 
     def _retry_offline_signaling_status(
         self,

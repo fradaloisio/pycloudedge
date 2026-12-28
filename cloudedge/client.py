@@ -185,6 +185,8 @@ def _extract_app_streaming_metadata(device: Dict[str, Any]) -> Dict[str, Any]:
         value = device.get(source_key)
         if value not in (None, ""):
             metadata[normalized_key] = value
+    if device.get("p2pInitApp"):  # the vendor app prefers it to p2pInit
+        metadata["p2p_init"] = device["p2pInitApp"]
     metadata.update(extract_stream_capabilities(device))
     return metadata
 
