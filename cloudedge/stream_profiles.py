@@ -81,6 +81,14 @@ def extract_stream_capabilities(device: Dict[str, Any]) -> Dict[str, Any]:
     return metadata
 
 
+def uses_ppcs(device: Dict[str, Any]) -> bool:
+    """Return whether the cloud lists a camera with PPCS, the older connection.
+
+    These cameras stream live video only: no SD card playback, no relay.
+    """
+    return str(device.get("device_p2p") or "").lower() == "ppcs"
+
+
 def _profile_source(device: Dict[str, Any]) -> Dict[str, Any]:
     bps2 = _decode_json(device.get("bps2"))
     if isinstance(bps2, dict) and bps2:

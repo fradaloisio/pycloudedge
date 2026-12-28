@@ -15,6 +15,7 @@ DEVICE_SECRETS = {
     "hostKey1": "HOSTKEY1-SECRET",
     "deviceSignature": "DEVSIG-SECRET",
     "p2pInit": "P2PINIT-SECRET",
+    "p2pInitApp": "P2PINITAPP-SECRET",
     "deviceP2P": "DEVP2P-SECRET",
     "shareAccessSign": "SHARESIGN-SECRET",
     "relayLicenseID": "RELAY-SECRET",

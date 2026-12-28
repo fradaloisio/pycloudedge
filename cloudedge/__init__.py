@@ -31,6 +31,7 @@ from .stream_profiles import (
     select_default_live_stream_id,
     select_live_stream_id,
     supports_adaptive_live_stream,
+    uses_ppcs,
 )
 
 try:
@@ -68,4 +69,5 @@ __all__ = [
     'select_default_live_stream_id',
     'select_live_stream_id',
     'supports_adaptive_live_stream',
+    'uses_ppcs',
 ]
