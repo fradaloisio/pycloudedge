@@ -122,7 +122,7 @@ def test_owned_and_shared_devices_are_merged(client):
     list, owned devices only in the legacy list."""
     client.session_data = {"userToken": "token"}
     client.get_homes = Mock(return_value=[
-        {"home_id": "own", "name": ""}, {"home_id": "shared", "name": "Colonna"},
+        {"home_id": "own", "name": ""}, {"home_id": "shared", "name": "Cottage"},
     ])
     client.get_devices_by_home = Mock(side_effect=[
         [], [{"serial_number": "sn-shared"}],

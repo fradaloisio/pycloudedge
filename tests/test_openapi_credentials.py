@@ -157,7 +157,7 @@ def test_device_signature_and_expiry_authorise_openapi_calls(client):
 
 def test_device_list_entries_provide_the_openapi_token(client):
     client._remember_device_token({
-        'snNum': 'ppsl0123456789abcdef', 'deviceID': 104695450,
+        'snNum': 'ppsl0123456789abcdef', 'deviceID': 123456789,
         'deviceSignature': 'dev-signature', 't': 1789766455,
     })
 
@@ -189,7 +189,7 @@ def test_missing_token_triggers_a_plain_device_list_refresh(client):
             return response({"resultCode": "1001", "result": {"homes": []}})
         if base.endswith("/ppstrongs/getDevice.action"):
             return response({"resultCode": "1001", "ipc": [{
-                "deviceID": 104695450,
+                "deviceID": 123456789,
                 "snNum": "ppsl0000000123456789",
                 "deviceName": "Cam",
                 "onLine": 1,

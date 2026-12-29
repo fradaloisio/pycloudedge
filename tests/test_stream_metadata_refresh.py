@@ -127,16 +127,16 @@ class _HandOffLock:
 def test_refresh_uses_the_current_account_device_values(client):
     """The same camera has other ids and host keys in another region's
     account: the handshake must use the authenticated account's values."""
-    _serve(client, homes={}, owned=[_camera(deviceID=1032537077, hostKey="us-account-host-key")])
+    _serve(client, homes={}, owned=[_camera(deviceID=200000002, hostKey="us-account-host-key")])
     stale_device = {
-        "serial_number": SERIAL, "device_id": 112539302,
+        "serial_number": SERIAL, "device_id": 200000001,
         "host_key": "eu-account-host-key", "name": "Garden",
     }
 
     refreshed = client.refresh_streaming_metadata(stale_device)
 
     assert refreshed is stale_device
-    assert refreshed["device_id"] == 1032537077
+    assert refreshed["device_id"] == 200000002
     assert refreshed["host_key"] == "us-account-host-key"
 
 

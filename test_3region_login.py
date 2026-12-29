@@ -2,7 +2,7 @@
 """Test login with 3 region accounts after endpoint refactoring."""
 import sys, os
 
-PROJECT_ROOT = "/Users/fdaloisio/mygit/pycloudedge"
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_ROOT)
 
 from cloudedge import CloudEdgeClient

@@ -771,18 +771,18 @@ mypy cloudedge/
 
 ### Building and Publishing
 
-See [Release preparation](RELEASE.md) for the 0.5.0 build and installed
+See [Release preparation](RELEASE.md) for the 0.6.0 build and installed
 artifact checks.
 The version comes from Git tags through `setuptools_scm`; do not edit the
 generated `cloudedge/_version.py` file.
 
 ```bash
 # Prepare a local candidate before creating the release tag; this does not publish.
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.5.0 python -m build --outdir dist-staging/0.5.0
-python -m twine check --strict dist-staging/0.5.0/*
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.6.0 python -m build --outdir dist-staging/0.6.0
+python -m twine check --strict dist-staging/0.6.0/*
 ```
 
-After release approval, create the `v0.5.0` tag on the approved commit, build
+After release approval, create the `v0.6.0` tag on the approved commit, build
 again from a clean checkout of that tag without the version override, and
 validate those artifacts before uploading:
 

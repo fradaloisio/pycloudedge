@@ -2,9 +2,9 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Deliver a real end-to-end live video stream for the Garage camera on branch `streming_video`, first in `pycloudedge`, then through `cloudedge-ha`.
+**Goal:** Deliver a real end-to-end live video stream for one camera on branch `streming_video`, first in `pycloudedge`, then through `cloudedge-ha`.
 
-**Architecture:** Keep `pycloudedge` as the proprietary P2P/HEVC extractor and keep `cloudedge-ha` as the Home Assistant bridge that remuxes raw HEVC into a local MPEG-TS `stream_source`. Validate the path incrementally: baseline tests, direct Garage streaming, then Home Assistant bridge integration.
+**Architecture:** Keep `pycloudedge` as the proprietary P2P/HEVC extractor and keep `cloudedge-ha` as the Home Assistant bridge that remuxes raw HEVC into a local MPEG-TS `stream_source`. Validate the path incrementally: baseline tests, direct camera streaming, then Home Assistant bridge integration.
 
 **Tech Stack:** Python, pytest, CloudEdge OpenAPI + proprietary P2P signaling, HEVC, ffmpeg, Home Assistant camera `stream` integration.
 
@@ -38,7 +38,7 @@ Expected: PASS
 Run: `.venv/bin/pytest`
 Expected: all tests pass, or only pre-existing warnings remain
 
-### Task 2: Make direct Garage streaming reproducible from `pycloudedge`
+### Task 2: Make direct streaming reproducible from `pycloudedge`
 
 **Files:**
 - Modify: `tests/test_improvements.py` or create `tests/test_streaming_helpers.py`
@@ -73,20 +73,20 @@ Run:
 
 Expected: PASS
 
-**Step 5: Validate against the real Garage camera**
+**Step 5: Validate against a real camera**
 
 Run in order:
 - `.venv/bin/pip install -e .[examples,mqtt]`
-- `.venv/bin/python examples/stream_test.py /Users/fdaloisio/mygit/pycloudedge/.env`
+- `.venv/bin/python examples/stream_test.py .env`
 
 Success criteria:
 - authentication succeeds
-- Garage is selected
+- the camera is selected
 - stream login succeeds
 - continuous video frames are received
 
 If playback inspection is needed and the environment supports it:
-- `.venv/bin/python examples/stream_test.py /Users/fdaloisio/mygit/pycloudedge/.env --ffplay`
+- `.venv/bin/python examples/stream_test.py .env --ffplay`
 
 ### Task 3: Capture objective evidence that the live stream is real
 
@@ -108,7 +108,7 @@ Examples:
 **Step 3: Run a real recording/probe command**
 
 Examples:
-- `.venv/bin/python examples/stream_test.py /Users/fdaloisio/mygit/pycloudedge/.env`
+- `.venv/bin/python examples/stream_test.py .env`
 - `ffmpeg -hide_banner -loglevel warning -f hevc -i <captured stream> -t 10 -f null -`
 - `ffprobe <captured artifact>`
 
@@ -117,9 +117,9 @@ Expected: ffmpeg/ffprobe recognizes a valid video stream and reports video packe
 ### Task 4: Verify and harden the Home Assistant bridge path
 
 **Files:**
-- Modify if needed: `/Users/fdaloisio/.config/superpowers/worktrees/cloudedge-ha/streming_video/custom_components/cloudedge/stream_bridge.py`
-- Modify if needed: `/Users/fdaloisio/.config/superpowers/worktrees/cloudedge-ha/streming_video/custom_components/cloudedge/camera.py`
-- Modify if needed: `/Users/fdaloisio/.config/superpowers/worktrees/cloudedge-ha/streming_video/custom_components/cloudedge/__init__.py`
+- Modify if needed: `cloudedge-ha/custom_components/cloudedge/stream_bridge.py`
+- Modify if needed: `cloudedge-ha/custom_components/cloudedge/camera.py`
+- Modify if needed: `cloudedge-ha/custom_components/cloudedge/__init__.py`
 
 **Step 1: Write a failing unit test for the smallest HA-side bug you discover**
 
@@ -159,7 +159,7 @@ Run:
 - `.venv/bin/pytest`
 - any new targeted HA-side tests
 
-**Step 2: Re-run the real Garage validation**
+**Step 2: Re-run the validation with a real camera**
 
 Run the final direct streaming command again and confirm frame/stream evidence still holds.
 

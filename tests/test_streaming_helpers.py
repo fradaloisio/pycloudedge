@@ -272,7 +272,7 @@ class _StreamingSwitchApi(_RunSessionApi):
     def refresh_streaming_metadata(self, device):
         device.update(
             {
-                "device_id": 1032537077,
+                "device_id": 200000002,
                 "host_key": "account-region-host-key",
             }
         )
@@ -724,7 +724,7 @@ def test_signaling_candidates_prefer_account_region_over_device_region(monkeypat
 
 
 def test_root_discovery_frame_round_trip():
-    payload = {"action": "conf", "ver": 15259, "uuid": "110673554"}
+    payload = {"action": "conf", "ver": 15259, "uuid": "123456789"}
 
     assert _parse_discovery_frame(_build_discovery_frame(payload)) == payload
 
@@ -751,12 +751,12 @@ def test_root_discovery_returns_dynamic_tcp_contact(monkeypatch):
     endpoints = discover_msgsvr_endpoints(
         openapi_server_hint="https://openapi-euce.mearicloud.com",
         api_server_hint="https://apis-eu-frankfurt.cloudedge360.com",
-        client_id_hint=110673554,
+        client_id_hint=123456789,
     )
 
     assert endpoints == [("198.51.100.25", 32018)]
     assert calls[0][0] == ("203.0.113.5", 9253)
-    assert calls[0][1]["uuid"] == "110673554"
+    assert calls[0][1]["uuid"] == "123456789"
 
 
 def test_run_session_tries_next_signaling_candidate_after_empty_stream(monkeypatch):
@@ -836,8 +836,8 @@ def test_run_session_does_not_retry_after_stop_request(monkeypatch):
         (
             {"manage_stream_switch": True},
             [
-                ("ppsl123", {"167": 1}, False, 1032537077),
-                ("ppsl123", {"167": 0}, False, 1032537077),
+                ("ppsl123", {"167": 1}, False, 200000002),
+                ("ppsl123", {"167": 0}, False, 200000002),
             ],
         ),
     ],
@@ -858,7 +858,7 @@ def test_run_session_refreshes_metadata_and_writes_front_light_only_on_opt_in(
         api=api,
         device={
             "serial_number": "ppsl123",
-            "device_id": 112539302,
+            "device_id": 200000001,
             "host_key": "stale-host-key",
             "name": "Camera",
         },

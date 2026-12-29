@@ -49,7 +49,7 @@ def decrypt_jpgx3(data: bytes, licence_id: str) -> bytes:
     Args:
         data: Raw (encrypted) bytes downloaded from the alarm URL.
         licence_id: The device serial number / licence ID
-                    (e.g. ``"ppsl6b9baee1884c4a9b"``).
+                    (e.g. ``"ppsl0123456789abcdef"``).
 
     Returns:
         Decrypted JPEG bytes.

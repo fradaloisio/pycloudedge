@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 ### Live video from older cameras (experimental)
 
 - Connect to older cameras over PPCS, the connection they were built for. The cloud lists them with `deviceP2P: "ppcs"`; many are battery cameras and doorbells of 2020 and 2021, and they do not answer the signaling of newer cameras. `create_streamer()` picks the connection by itself and `uses_ppcs(device)` tells which cameras take the new one.
-- Live view only, on a direct connection: no SD card playback and no relay. See the [notes in the README](README.md#older-cameras-experimental).
+- Live view only, on a direct connection: no SD card playback and no relay. See the [notes in the README](https://github.com/fradaloisio/pycloudedge#older-cameras-experimental).
 - Developed without such a camera at hand and tested against a simulated one. Reports are welcome in [cloudedge-ha #27](https://github.com/fradaloisio/cloudedge-ha/issues/27).
 
 The connection is adapted from [Ha-CloudEdge-Meari](https://github.com/ajeanney/Ha-CloudEdge-Meari) by Anthony Jeanney (MIT license).
