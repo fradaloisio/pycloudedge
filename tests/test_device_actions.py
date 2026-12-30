@@ -132,6 +132,15 @@ def test_ptz2_aliases_preserve_existing_sensor_ids(client, code, legacy, ptz):
     assert "target" not in sent_params(client)
 
 
+def test_corrected_names_keep_the_earlier_ones_working():
+    for code, name, earlier in (
+        ("197", "RGB_LIGHT_SWITCH", "ABNORMAL_NOISE_DETECTION"),
+        ("122", "ONVIF_PASSWORD", "ONVIF_PORT"),
+    ):
+        assert get_parameter_name(code) == name
+        assert {get_parameter_code_by_name(n) for n in (name, earlier)} == {code}
+
+
 def test_direct_write_disables_http_retries(client):
     assert client.set_device_config(
         "123456789", {"845": 1}, auto_wake=False, direct=True

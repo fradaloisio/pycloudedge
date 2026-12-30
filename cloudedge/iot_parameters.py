@@ -227,8 +227,8 @@ IOT_PARAMETERS = {
         "description": "ONVIF enable"
     },
     "122": {
-        "name": "ONVIF_PORT",
-        "description": "ONVIF port"
+        "name": "ONVIF_PASSWORD",
+        "description": "ONVIF password"
     },
     "123": {
         "name": "ONVIF_URL",
@@ -489,8 +489,8 @@ IOT_PARAMETERS = {
         "description": "Abnormal noise sensitivity"
     },
     "197": {
-        "name": "ABNORMAL_NOISE_DETECTION",
-        "description": "Abnormal noise detection"
+        "name": "RGB_LIGHT_SWITCH",
+        "description": "RGB light on/off"
     },
     "198": {
         "name": "RGB_LIGHT_COLOR",
@@ -655,6 +655,10 @@ IOT_PARAMETERS = {
     "251": {
         "name": "RESTORE_FACTORY",
         "description": "Factory reset"
+    },
+    "255": {
+        "name": "POWER_UP_PASSWORD",
+        "description": "Power-up password"
     },
     "256": {
         "name": "LANGUAGE",
@@ -1074,10 +1078,23 @@ def get_parameter_description(code: str) -> str:
 
 # Home Assistant uses the original table names in sensor unique IDs.
 # Accept the corrected secondary PTZ names without changing those IDs.
+# The last two are earlier, wrong names of the RGB light and ONVIF password.
 PARAMETER_ALIASES = {
     "START_PTZ_2": "841",
     "STOP_PTZ_2": "842",
+    "ABNORMAL_NOISE_DETECTION": "197",
+    "ONVIF_PORT": "122",
 }
+
+# Parameters that hold a key or a password: do not show or log their values.
+SECRET_PARAMETER_CODES = frozenset({
+    "3",    # DEVICE_KEY
+    "21",   # SAFE_PASSWORD
+    "122",  # ONVIF_PASSWORD
+    "217",  # VIDEO_PASSWORD
+    "243",  # Wi-Fi name and password on some devices
+    "255",  # POWER_UP_PASSWORD
+})
 
 
 def get_parameter_code_by_name(param_name: str) -> str:

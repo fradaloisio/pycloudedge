@@ -31,11 +31,13 @@ def test_preserves_streaming_metadata_alongside_device_region():
         "deviceUUID": "uuid", "p2pInit": "init", "deviceP2P": "ppcs",
         "relayLicenseID": "relay", "hostKey1": "key", "shareAccessSign": "sign",
         "asFriend": 1, "factory": 9, "region": "Europe/Rome",
+        "deviceVersionID": "vendor-b8-model-1.2.3",
     })
     assert metadata.items() >= {
         "device_uuid": "uuid", "p2p_init": "init", "device_p2p": "ppcs",
         "relay_license_id": "relay", "host_key1": "key", "share_access_sign": "sign",
         "as_friend": 1, "factory": 9, "device_region": "Europe/Rome",
+        "firmware_code": "vendor-b8-model-1.2.3",
     }.items()
 
 

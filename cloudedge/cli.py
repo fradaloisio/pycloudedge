@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from .client import CloudEdgeClient
 from .constants import SESSION_INVALID_RESULT_CODES
 from .exceptions import CloudEdgeError, AuthenticationError, DeviceNotFoundError
+from .iot_parameters import SECRET_PARAMETER_CODES
 
 
 class CloudEdgeCLI:
@@ -110,7 +111,8 @@ class CloudEdgeCLI:
             print(f"\nConfiguration:")
             print("-" * 30)
             for param, info in device_info['configuration'].items():
-                print(f"{param:<25}: {info['formatted']}")
+                shown = "(hidden)" if param in SECRET_PARAMETER_CODES else info["formatted"]
+                print(f"{param:<25}: {shown}")
                 
     def set_parameter(self, device_name: str, parameter: str, value: str):
         """Set a device parameter."""

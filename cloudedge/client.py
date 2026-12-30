@@ -41,6 +41,7 @@ from .exceptions import (
 )
 from .iot_parameters import (
     IOT_PARAMETERS,
+    SECRET_PARAMETER_CODES,
     get_parameter_name,
     get_parameter_code_by_name, 
     format_parameter_value
@@ -150,6 +151,7 @@ _APP_STREAMING_METADATA_FIELDS = {
     "as_friend": "asFriend",
     "device_region": "region",
     "factory": "factory",
+    "firmware_code": "deviceVersionID",
 }
 
 
@@ -2732,7 +2734,10 @@ class CloudEdgeClient:
 
         if success:
             param_display = get_parameter_name(parameter_code)
-            formatted_value = format_parameter_value(param_display, value)
+            formatted_value = (
+                "(hidden)" if parameter_code in SECRET_PARAMETER_CODES
+                else format_parameter_value(param_display, value)
+            )
             self._log(f"Set {param_display} = {formatted_value} on device '{device_name}'")
 
         return success

@@ -8,6 +8,7 @@ import pytest
 import requests
 
 from cloudedge import CloudEdgeClient
+from cloudedge.cli import CloudEdgeCLI
 from cloudedge.image_decrypt import decrypt_jpgx3_from_url
 
 DEVICE_SECRETS = {
@@ -28,6 +29,23 @@ def _response(data):
     response.url = "https://api.example.test/endpoint"
     response._content = json.dumps(data).encode()
     return response
+
+
+def test_the_info_command_hides_passwords(capsys):
+    cli = CloudEdgeCLI()
+    cli.client = Mock()
+    cli.client.get_device_info.return_value = {
+        "name": "Garden", "serial_number": "sn", "type": "Camera", "online": True,
+        "configuration": {
+            "122": {"formatted": "ONVIF-SECRET"}, "154": {"formatted": "75%"},
+        },
+    }
+
+    cli.device_info("Garden")
+
+    shown = capsys.readouterr().out
+    assert "75%" in shown and "(hidden)" in shown
+    assert "ONVIF-SECRET" not in shown
 
 
 def test_debug_mode_logs_the_device_list_shape_not_its_secrets(tmp_path, caplog):
