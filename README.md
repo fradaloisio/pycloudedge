@@ -534,6 +534,7 @@ for device in devices:
 - `type_id`: Device type ID
 - `host_key`: Device host key
 - `online`: Boolean indicating if device is online
+- `firmware_code`: Platform, model and version of the firmware
 
 ##### `get_device_status(device_id: str) -> Optional[Dict]`
 
@@ -690,6 +691,7 @@ The library includes comprehensive IoT parameter definitions for CloudEdge devic
 | `SPEAK_VOLUME` | 152 | Speaker volume | 0-100 |
 | `WIFI_STRENGTH` | 1007 | WiFi signal strength | 0-100% |
 | `BATTERY_PERCENT` | 154 | Battery level | 0-100% |
+| `RGB_LIGHT_SWITCH` | 197 | RGB light | 0=Off, 1=On |
 | `DEVICE_RESOLUTION` | 332 | Video resolution | 0=720P, 1=1080P, 2=2K, 3=4K |
 
 ### Parameter Helper Functions
@@ -769,18 +771,18 @@ mypy cloudedge/
 
 ### Building and Publishing
 
-See [Release preparation](RELEASE.md) for the 0.6.1 build and installed
+See [Release preparation](RELEASE.md) for the 0.7.0 build and installed
 artifact checks.
 The version comes from Git tags through `setuptools_scm`; do not edit the
 generated `cloudedge/_version.py` file.
 
 ```bash
 # Prepare a local candidate before creating the release tag; this does not publish.
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.6.1 python -m build --outdir dist-staging/0.6.1
-python -m twine check --strict dist-staging/0.6.1/*
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.7.0 python -m build --outdir dist-staging/0.7.0
+python -m twine check --strict dist-staging/0.7.0/*
 ```
 
-After release approval, create the `v0.6.1` tag on the approved commit, build
+After release approval, create the `v0.7.0` tag on the approved commit, build
 again from a clean checkout of that tag without the version override, and
 validate those artifacts before uploading:
 
@@ -821,7 +823,8 @@ client = CloudEdgeClient(..., debug=True)
 This will show:
 - Authentication, endpoint discovery and request progress
 - The shape of the device-list response (keys, value types, list lengths)
-- MQTT events: type, device id and whether a snapshot URL is present
+- MQTT events: type, message number, device id and whether a snapshot URL is
+  present. A pressed doorbell button has the type `Doorbell`
 - Error details (URLs without their query strings)
 
 The client and the MQTT listener log shapes, not values: no session token,

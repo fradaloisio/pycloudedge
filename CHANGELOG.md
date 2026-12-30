@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - Recognise a pressed doorbell button. `CloudEdgeMqttListener` reports it with the event name `Doorbell` (`cloudedge.mqtt.DOORBELL_EVENT`), and every event has the number of its message in `extra["msgid"]`. The numbers come from the official app; nobody has tried them on a real doorbell yet.
 - Tell when the account logs in elsewhere, for example in the phone app, which ends the library's session. The event name is `Login elsewhere` (`cloudedge.mqtt.LOGIN_ELSEWHERE_EVENT`), without a device.
