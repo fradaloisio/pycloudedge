@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.6.1
+
+### Faster live view
+
+- Live view of newer cameras starts 2 seconds sooner: the library no longer waits for connection details that no camera sends.
+- A camera that falls asleep while the connection starts holds it for 2 seconds instead of 10.
 
 ### Older cameras (experimental)
 
@@ -9,7 +14,7 @@
 - Ask an older camera that lists no streams for the sub stream first, like the app.
 - No longer try other requests when a camera stays silent. One of them carried the camera's host key.
 
-There is still no such camera at hand: all of this is tested against a simulated one. All other cameras keep their behavior.
+There is still no such camera at hand: this part is tested against a simulated one.
 
 ## 0.6.0
 

@@ -263,12 +263,10 @@ built for. The callbacks are the same. All other cameras are not affected.
   `keepalive` have no effect.
 - The camera must be reachable directly over UDP, as on the same network.
   Relays are not supported.
-- PPCS only scrambles what it carries, video included. A camera that sends no
-  video after the first request gets others with the camera's host key in an
-  HTTP Basic header, as for the SD card requests above.
-- No such camera was at hand during development. The code follows other open
-  source clients and is tested against a simulated camera. With debug logging,
-  the lines with `PPCS` tell how far a connection gets.
+- PPCS only scrambles what it carries, video included.
+- No such camera was at hand during development. The code follows the official
+  app and other open source clients and is tested against a simulated camera.
+  With debug logging, the lines with `PPCS` tell how far a connection gets.
 
 ## Quick Start
 
@@ -771,18 +769,18 @@ mypy cloudedge/
 
 ### Building and Publishing
 
-See [Release preparation](RELEASE.md) for the 0.6.0 build and installed
+See [Release preparation](RELEASE.md) for the 0.6.1 build and installed
 artifact checks.
 The version comes from Git tags through `setuptools_scm`; do not edit the
 generated `cloudedge/_version.py` file.
 
 ```bash
 # Prepare a local candidate before creating the release tag; this does not publish.
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.6.0 python -m build --outdir dist-staging/0.6.0
-python -m twine check --strict dist-staging/0.6.0/*
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYCLOUDEDGE=0.6.1 python -m build --outdir dist-staging/0.6.1
+python -m twine check --strict dist-staging/0.6.1/*
 ```
 
-After release approval, create the `v0.6.0` tag on the approved commit, build
+After release approval, create the `v0.6.1` tag on the approved commit, build
 again from a clean checkout of that tag without the version override, and
 validate those artifacts before uploading:
 
