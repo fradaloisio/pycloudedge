@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from cloudedge.mqtt import CloudEdgeMqttListener
+from cloudedge.mqtt import DOORBELL_EVENT, CloudEdgeMqttListener
 
 
 class _MqttConfigClient:
@@ -197,6 +197,25 @@ def test_stopping_the_listener_does_not_renew_credentials(monkeypatch):
 
     assert client.refreshes == 0
     assert paho.credentials == [("access-id", "signature")]
+
+
+@pytest.mark.parametrize("wrap", [lambda ring: ring, lambda ring: {"msg": ring}])
+def test_a_pressed_doorbell_button_is_not_a_motion(wrap):
+    events = []
+    listener = CloudEdgeMqttListener(
+        _MqttConfigClient(), on_event=lambda *args: events.append(args),
+        on_motion=lambda *args: pytest.fail("a ring is not a motion"),
+    )
+    ring = {"msgid": 111, "t": 1767000000000,
+            "data": {"deviceID": 7, "deviceName": "Door", "evt": "2"}}
+    alarm = {"msgid": 189, "deviceID": 7, "evt": "5"}
+
+    listener._dispatch(json.dumps(wrap(ring)).encode())
+    listener._dispatch(json.dumps(alarm).encode())
+
+    (device, name, _, motion, extra), (_, alarm_name, _, _, alarm_extra) = events
+    assert (device, name, motion, extra["msgid"]) == ("7", DOORBELL_EVENT, False, "111")
+    assert (alarm_name, alarm_extra["msgid"]) != (DOORBELL_EVENT, "111")
 
 
 def test_mqtt_debug_logs_omit_signed_snapshot_urls(caplog):

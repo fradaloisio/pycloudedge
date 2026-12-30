@@ -59,6 +59,11 @@ ALARM_TYPE_NAMES: Dict[int, str] = {
 
 MOTION_ALARM_TYPES: frozenset[int] = frozenset({1, 2, 11, 20})
 
+# The number in ``msgid`` tells what a message is about. An alarm also carries
+# its type; a pressed doorbell button has only one of these numbers.
+DOORBELL_MESSAGE_IDS: frozenset[str] = frozenset({"111", "134", "201"})
+DOORBELL_EVENT = "Doorbell"
+
 OnEventCallback = Callable[[str, str, int, bool], None]
 """Signature: (device_id, event_name, event_type_int, is_motion) -> None"""
 
@@ -66,7 +71,8 @@ OnEventCallbackEx = Callable[[str, str, int, bool, dict], None]
 """Extended signature: (device_id, event_name, event_type_int, is_motion, extra) -> None
 
 ``extra`` contains optional fields from the payload such as
-``url``, ``alert``, ``deviceName``, ``licenseID``, ``msgDate``.
+``url``, ``alert``, ``deviceName``, ``licenseID``, ``msgDate``, ``msgid``.
+A pressed doorbell button arrives with the event name :data:`DOORBELL_EVENT`.
 """
 
 
@@ -300,15 +306,15 @@ class CloudEdgeMqttListener:
 
         # Unwrap nested envelope — walk into nested dicts looking for the event
         # Real payload: { "event": "alarm", "params": { "result": { "evt": "1", "deviceID": "...", ... } } }
-        for key in ("params", "result", "data", "state", "reported"):
+        # Doorbell call: { "msgid": 111, "t": ..., "data": { "deviceID": "...", ... } }, also inside "msg"
+        message_id = data.get("msgid")
+        for key in (
+            "msg", "params", "result", "data", "state", "reported", "msg",
+            "alarm", "alarmInfo",
+        ):
             if key in data and isinstance(data[key], dict):
                 data = data[key]
-        if "msg" in data and isinstance(data["msg"], dict):
-            data = data["msg"]
-
-        for key in ("alarm", "alarmInfo"):
-            if key in data and isinstance(data[key], dict):
-                data = data[key]
+                message_id = data.get("msgid", message_id)
 
         evt_raw = (
             data.get("evt")
@@ -333,16 +339,20 @@ class CloudEdgeMqttListener:
 
         evt_name = ALARM_TYPE_NAMES.get(evt_int, f"type={evt_raw}")
         is_motion = evt_int in MOTION_ALARM_TYPES
+        if str(message_id) in DOORBELL_MESSAGE_IDS:
+            evt_name, is_motion = DOORBELL_EVENT, False
 
         extra: dict = {}
+        if message_id is not None:
+            extra["msgid"] = str(message_id)
         for field in ("url", "alert", "deviceName", "licenseID", "msgDate", "title"):
             val = data.get(field)
             if val:
                 extra[field] = str(val)
 
         _LOGGER.debug(
-            "MQTT event: %s  device=%s  motion=%s  url=%s",
-            evt_name, device_id, is_motion, bool(extra.get("url")),
+            "MQTT event: %s  msgid=%s  device=%s  motion=%s  url=%s",
+            evt_name, message_id, device_id, is_motion, bool(extra.get("url")),
         )
 
         args = (device_id, evt_name, evt_int, is_motion, extra)
