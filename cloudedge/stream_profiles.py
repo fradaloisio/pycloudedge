@@ -11,7 +11,7 @@ same rules: bps2 profile keys 0-4 map to stream IDs 100-104, and a
 
 import json
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 
 _CAPABILITY_FIELDS = (
@@ -27,6 +27,7 @@ _CAPABILITY_FIELDS = (
     "auf",
 )
 _PROFILE_RE = re.compile(r"^\s*(\d+)x(\d+)(?:@([0-9.]+))?")
+_QUOTED_CAPS_RE = re.compile(r'"caps"\s*:\s*"(\{.*\})"', re.DOTALL)
 
 
 def _decode_json(value: Any) -> Any:
@@ -56,6 +57,10 @@ def extract_stream_capabilities(device: Dict[str, Any]) -> Dict[str, Any]:
     itself either a JSON object or an escaped JSON string.
     """
     capability = _decode_json(device.get("capability"))
+    if isinstance(capability, str) and device.get("deviceP2P") == "ppcs":
+        # Some older cameras put quotes around the caps object without escaping
+        # the ones in it. The app takes them off as well.
+        capability = _decode_json(_QUOTED_CAPS_RE.sub(r'"caps":\1', capability))
     if not isinstance(capability, dict):
         capability = {}
 
@@ -87,6 +92,16 @@ def uses_ppcs(device: Dict[str, Any]) -> bool:
     These cameras stream live video only: no SD card playback, no relay.
     """
     return str(device.get("device_p2p") or "").lower() == "ppcs"
+
+
+def ppcs_protocol(device: Dict[str, Any]) -> Optional[int]:
+    """Return the protocol a PPCS camera reports, None if it reports none.
+
+    From 2 on, the camera wants its serial number in the signature of every
+    request and puts a longer header before each frame.
+    """
+    protocol = _as_int((device.get("capabilities") or {}).get("p2p"))
+    return protocol if protocol > 0 else None
 
 
 def _profile_source(device: Dict[str, Any]) -> Dict[str, Any]:
@@ -203,7 +218,7 @@ def select_default_live_stream_id(device: Dict[str, Any]) -> int:
             if bps & (1 << stream_id):
                 return stream_id
 
-    if "vst" in device:
+    if "vst" in device or uses_ppcs(device):
         # Match get_available_live_stream_ids(): vst=1 marks a single-stream
         # device whose only choice is ID 0; other vst values keep the Android
         # preference for the sub stream.

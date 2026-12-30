@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Older cameras (experimental)
+
+- Speak both protocols of older (PPCS) cameras, as the official app does. With the newer one, a camera wants its serial number in the signature of every request and puts a longer header before each frame. 0.6.0 knew only the older one, so these cameras accepted the connection and then sent nothing.
+- Read the capabilities of older cameras that send them as invalid JSON. They tell which protocol and which streams a camera has.
+- Ask an older camera that lists no streams for the sub stream first, like the app.
+- No longer try other requests when a camera stays silent. One of them carried the camera's host key.
+
+There is still no such camera at hand: all of this is tested against a simulated one. All other cameras keep their behavior.
+
 ## 0.6.0
 
 ### Live video from older cameras (experimental)

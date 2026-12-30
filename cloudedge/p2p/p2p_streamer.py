@@ -49,10 +49,13 @@ from .turn_client import (
 )
 from .kcp_tunnel import KcpTunnel, parse_kcp_segments, parse_iva_frame
 from .ppcs import CONTROL_CHANNEL, MEDIA_CHANNEL, MediaParser, PpcsTransport
-from .sd_card import VVP_CMD_HTTP, VVP_CMD_HTTP_REPLY, build_http_request
 from ..client import CLOUDEDGE_PROFILE, CloudEdgeClient
 from ..exceptions import AuthenticationError
-from ..stream_profiles import select_default_live_stream_id, uses_ppcs
+from ..stream_profiles import (
+    ppcs_protocol,
+    select_default_live_stream_id,
+    uses_ppcs,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1422,41 +1425,30 @@ class P2PStreamer:
 
     def _do_ppcs_stream(self, transport: PpcsTransport) -> None:
         """Stream live view over PPCS until the camera or the caller ends it."""
-        host_key = self._vvp_key()
-        auth_flag = self._vvp_auth_flag()
         sequence = itertools.count()
-        # The app does not sign the licence id for these cameras. Some (seen
-        # with firmware 1.4.0) take the request and stay silent, so retries
-        # go through what else may start them: an HTTP request on the same
-        # channel, which another client for older cameras sends and repeats,
-        # and the licence id, which newer cameras want. No such camera was at
-        # hand to tell which it is.
-        ways = itertools.cycle(
-            itertools.product((None, self._get_vvp_licence_id()), (False, True))
-        )
-        licence_id, with_http = next(ways)
-        http_request = build_http_request("/devices/storage", {}, host_key, "GET")
+        # A camera takes a request signed for the other protocol and stays
+        # silent. If the cloud does not tell which one it speaks, start with
+        # the older one, like the app, but then try both.
+        reported = ppcs_protocol(self._device)
+        protocols = itertools.cycle((reported,) if reported else (1, 2))
+        protocol = next(protocols)
+        media = MediaParser(protocol)
 
-        def send(command: int, video_id: int = 0) -> None:
-            packet = build_vvp_packet(
-                cmd=command,
-                seq=next(sequence),
-                host_key=host_key,
-                video_id=video_id,
-                licence_id=licence_id,
-                auth_flag=auth_flag,
-            )
+        def send(command: int, video_id: int | None = None) -> None:
+            # As the app does it: only the request for live view has the longer
+            # header, heartbeats are not numbered, and the key is always cut to
+            # 16 characters, also with a video password.
+            fields = {
+                "cmd": command,
+                "seq": 0 if command == VVP_CMD_HEARTBEAT else next(sequence),
+                "host_key": self._vvp_key(),
+                "licence_id": self._sn_num if protocol > 1 else None,
+            }
+            if video_id is None:
+                packet = build_vvp_command(**fields)
+            else:
+                packet = build_vvp_packet(**fields, video_id=video_id)
             transport.send(CONTROL_CHANNEL, packet)
-            if with_http and command != VVP_CMD_STOP:
-                packet = build_vvp_command(
-                    VVP_CMD_HTTP,
-                    next(sequence),
-                    host_key,
-                    http_request,
-                    licence_id=licence_id,
-                    auth_flag=auth_flag,
-                )
-                transport.send(CONTROL_CHANNEL, packet)
 
         connected = False
         try:
@@ -1464,7 +1456,6 @@ class P2PStreamer:
             connected = transport.connect(_PPCS_CONNECT_TIMEOUT, lambda: self._running)
             if not connected:
                 return
-            media = MediaParser()
             started = time.monotonic()
             asked_at = heartbeat_at = last_video_time = None
             answered = False
@@ -1479,14 +1470,14 @@ class P2PStreamer:
                 # Like the app, never repeat the request while video flows.
                 if asked_at is None or min(idle, now - asked_at) >= _PPCS_START_RETRY:
                     if asked_at is not None and not answered:
-                        licence_id, with_http = next(ways)
+                        protocol = next(protocols)
+                        media = MediaParser(protocol)
                     send(VVP_CMD_START_LIVE, self._video_id)
                     _LOGGER.debug(
-                        "Asked for live view over PPCS (video_id=%d, licence id %s, "
-                        "%s HTTP request)",
+                        "Asked for live view over PPCS (video_id=%d, protocol %d, %s)",
                         self._video_id,
-                        "signed" if licence_id else "left out",
-                        "with" if with_http else "without",
+                        protocol,
+                        "as reported" if reported else "a guess",
                     )
                     asked_at = now
                     heartbeat_at = now + _PPCS_HEARTBEAT_INTERVAL
@@ -1507,7 +1498,10 @@ class P2PStreamer:
                             last_video_time = time.monotonic()
             if self._running and not answered:
                 _LOGGER.warning(
-                    "%s accepted the PPCS connection but sent no media", self._sn_num
+                    "%s accepted the PPCS connection but sent no media "
+                    "(reported protocol: %s)",
+                    self._sn_num,
+                    reported or "none",
                 )
         finally:
             if connected and not transport.closed:
@@ -1520,11 +1514,7 @@ class P2PStreamer:
         if data[:4] != VVP_MAGIC.to_bytes(4, "big"):
             return  # the rest of a longer one
         command = int.from_bytes(data[12:16], "big")
-        # Only the status of HTTP replies: the rest may be private.
-        status = data[52:68] if command == VVP_CMD_HTTP_REPLY else b""
-        _LOGGER.debug(
-            "PPCS camera replied 0x%04x, %d bytes %r", command, len(data), status
-        )
+        _LOGGER.debug("PPCS camera replied 0x%04x, %d bytes", command, len(data))
 
     def _deliver_ppcs_frame(
         self, ppcs_type: int, timestamp_ms: int, media: bytes

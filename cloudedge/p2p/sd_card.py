@@ -73,22 +73,20 @@ class Recording:
         return self.end - self.start
 
 
-def build_http_request(
-    path: str, fields: dict[str, Any], password: str, method: str = "POST"
-) -> bytes:
+def build_http_request(path: str, fields: dict[str, Any], password: str) -> bytes:
     """Build the tunnelled HTTP request as the vendor app sends it."""
     url = f"http://127.0.0.1{path}"
     # The app escapes "/" in its JSON; keep the body byte-identical.
     body = (
         json.dumps(
-            {"action": method, **fields, "deviceurl": url}, separators=(",", ":")
+            {"action": "POST", **fields, "deviceurl": url}, separators=(",", ":")
         )
         .replace("/", "\\/")
         .encode()
     )
     auth = base64.b64encode(f"admin:{password}".encode()).decode()
     head = (
-        f"{method} {path} HTTP/1.0\r\n"
+        f"POST {path} HTTP/1.0\r\n"
         "Host: 127.0.0.1\r\n"
         "User-Agent: Awesome HTTP Client\r\n"
         "Content-Type: text/plain, charset=us-ascii\r\n"

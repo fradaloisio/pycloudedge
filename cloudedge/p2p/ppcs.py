@@ -182,23 +182,29 @@ class MediaFrame(NamedTuple):
 
 
 class MediaParser:
-    """Cuts the byte stream of the media channel into frames."""
+    """Cuts the byte stream of the media channel into frames.
+
+    ``protocol`` is the camera's, see
+    :func:`~cloudedge.stream_profiles.ppcs_protocol`.
+    """
 
     IFRAME = 0xF0
     PFRAME = 0xF1
     AUDIO = 0xFA
 
-    _HEADER_SIZE = 32
     _MAX_FRAME_SIZE = 8 * 1024 * 1024
 
-    def __init__(self) -> None:
+    def __init__(self, protocol: int) -> None:
+        # The longer header has more room for the picture size. Both start with
+        # the frame number and type and end with the timestamp and data size.
+        self._header_size = 44 if protocol > 1 else 32
         self._buffer = bytearray()
         self._seen_types: set[int] = set()
 
     def feed(self, data: bytes) -> list[MediaFrame]:
         self._buffer += data
         frames = []
-        while len(self._buffer) >= self._HEADER_SIZE:
+        while len(self._buffer) >= self._header_size:
             if self._buffer.startswith(_VVP_MAGIC):
                 # Not seen by us: another client also unwraps media sent as
                 # VVP messages.
@@ -206,14 +212,14 @@ class MediaParser:
                     break
                 del self._buffer[:_VVP_HEADER_SIZE]
                 continue
-            size = int.from_bytes(self._buffer[28:32], "little")
+            header = bytes(self._buffer[: self._header_size])
+            size = int.from_bytes(header[-4:], "little")
             if size > self._MAX_FRAME_SIZE:
                 raise ValueError("lost track of the PPCS media frames")
-            end = self._HEADER_SIZE + size
+            end = self._header_size + size
             if len(self._buffer) < end:
                 break
-            header = bytes(self._buffer[: self._HEADER_SIZE])
-            media = bytes(self._buffer[self._HEADER_SIZE : end])
+            media = bytes(self._buffer[self._header_size : end])
             del self._buffer[:end]
             if header[16] not in self._seen_types:
                 self._seen_types.add(header[16])
@@ -222,7 +228,7 @@ class MediaParser:
                     header[16], header.hex(), media[:8].hex(),
                 )
             frame_type = self._frame_type(header[16], media)
-            timestamp_ms = int.from_bytes(header[20:24], "little")
+            timestamp_ms = int.from_bytes(header[-12:-8], "little")
             frames.append(MediaFrame(frame_type, timestamp_ms, media))
         return frames
 

@@ -7,6 +7,7 @@ from cloudedge.p2p.p2p_streamer import P2PStreamer
 from cloudedge.stream_profiles import (
     get_available_live_stream_ids,
     get_live_stream_profiles,
+    ppcs_protocol,
     select_default_live_stream_id,
     select_live_stream_id,
     supports_adaptive_live_stream,
@@ -60,6 +61,29 @@ def test_extracts_nested_android_stream_capabilities():
     assert metadata["adb"] == 1
     assert metadata["sfi"] == 2
     assert metadata["mcps"] == 65536
+
+
+def test_older_camera_with_unescaped_quotes_keeps_its_capabilities():
+    raw = {
+        "deviceP2P": "ppcs",
+        "capability": '{"ver":15,"caps":"{"bps2":{"2":"640x360"},"p2p":2}","cat":"snap"}',
+    }
+
+    device = _extract_app_streaming_metadata(raw)
+
+    assert device["capability_version"] == 15
+    assert select_default_live_stream_id(device) == 102
+    assert ppcs_protocol(device) == 2
+    # All other cameras stay as they are.
+    other = _extract_app_streaming_metadata({**raw, "deviceP2P": "other"})
+    assert "capabilities" not in other
+
+
+def test_older_camera_without_capabilities_gets_the_sub_stream_like_in_the_app():
+    device = {"device_p2p": "ppcs"}
+
+    assert select_default_live_stream_id(device) == 1
+    assert ppcs_protocol(device) is None
 
 
 def test_adaptive_camera_prefers_stream_105_and_exposes_fixed_profiles():
