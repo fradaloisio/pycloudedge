@@ -24,6 +24,7 @@ import time
 import traceback
 from collections import deque
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
@@ -226,6 +227,28 @@ def _dormancy_reported(sig: Any, device_uuid: str) -> bool:
         if event.get("uuid") == device_uuid and event.get("status"):
             return event["status"] == "dormancy"
     return False
+
+
+def _camera_reply(sig: Any, device_uuid: str, request: Callable, *args: Any) -> Any:
+    """Send ``request`` to the camera and return its reply.
+
+    An awake camera replies within a second. One that falls asleep just then
+    never does: its dormancy push ends the 10 s wait within 2 s.
+    """
+    receive = partial(request, device_uuid, *args)
+    sig.sock.settimeout(2.0)
+    try:
+        for reads_left in range(4, -1, -1):
+            try:
+                return receive()
+            except socket.timeout:
+                if _dormancy_reported(sig, device_uuid):
+                    raise RuntimeError("the camera fell asleep") from None
+                if not reads_left:
+                    raise
+                receive = sig._recv_webrtc_content
+    finally:
+        sig.sock.settimeout(10.0)
 
 
 def _is_private_ip(ip: str) -> bool:
@@ -1800,7 +1823,7 @@ class P2PStreamer:
         )
 
         # Send SDP offer
-        answer = sig.send_offer(device_uuid, sdp)
+        answer = _camera_reply(sig, device_uuid, sig.send_offer, sdp)
 
         # Parse camera SDP answer
         camera_sdp = answer.get("sdp", "")
@@ -1845,9 +1868,10 @@ class P2PStreamer:
                 }
             )
 
-        # Read trickled candidates
+        # Read what came with the answer, but wait for nothing more: the one
+        # other message of the camera, its "completed", replies to ours below.
         try:
-            sig.sock.settimeout(2.0)
+            sig.sock.settimeout(0.0)
             for _ in range(5):
                 try:
                     extra = sig._recv_webrtc_content()
@@ -1915,7 +1939,7 @@ class P2PStreamer:
             _LOGGER.debug("Initial TURN refresh refused: %s", exc)
 
         # Send candidate_complete
-        cand_resp = sig.send_candidate_complete(device_uuid)
+        cand_resp = _camera_reply(sig, device_uuid, sig.send_candidate_complete)
         if isinstance(cand_resp, dict):
             cr_sdp = cand_resp.get("sdp", "")
             if cr_sdp:
@@ -2218,7 +2242,7 @@ class P2PStreamer:
 
             if keepalive is not None:
                 keepalive.tick(now, turn, confirmed_peer[0])
-            # The same race after the trickle wait: the keepalives read msgsvr
+            # The same race after the negotiation: the keepalives read msgsvr
             # about once a second, so a dormancy push that lands while the
             # camera stays silent ends the attempt instead of the ICE deadline.
             if not login_ok and _dormancy_reported(sig, device_uuid):

@@ -82,6 +82,7 @@ class ScriptedTcp:
         self.sends = 0
         self.timeout = 10.0
         self.recv_timeouts = []
+        self.waited = 0.0  # seconds spent in reads that got nothing
 
     def settimeout(self, value):
         self.timeout = value
@@ -102,6 +103,7 @@ class ScriptedTcp:
         if not self.inbound:
             if self.timeout == 0.0:
                 raise BlockingIOError()
+            self.waited += self.timeout
             raise socket.timeout("no scripted data")
         chunk = bytes(self.inbound[:size])
         del self.inbound[:size]
@@ -302,6 +304,40 @@ def test_latest_status_during_negotiation_controls_whether_ice_starts(
     )
 
 
+def _negotiate(monkeypatch, *replies):
+    """Run an attempt in which reply n follows request n; returns its client."""
+    streamer = _negotiating_streamer(monkeypatch, [100.0])
+    monkeypatch.setattr(
+        p2p_streamer, "_recv_udp_batch", lambda *args: streamer.request_stop() or []
+    )
+    sig = connected_client({n: [reply] for n, reply in enumerate(replies, 1)})
+    turn = _RecordingTurn()
+    return sig, lambda: streamer._stream_with_turn(
+        sig, turn, DEVICE_UUID, HOST_KEY, "ppsl0123456789", {}, turn.server_ip, False
+    )
+
+
+def test_negotiation_waits_for_nothing_but_the_replies_of_the_camera(monkeypatch):
+    # Every live view waited 2 s for candidates that no camera sends.
+    sig, attempt = _negotiate(
+        monkeypatch, _camera_answer(), webrtc_reply({"cmd": "candidate"})
+    )
+    assert attempt() == (0, 0)
+    assert sig.sock.waited == 0
+
+
+@pytest.mark.parametrize("answers", [[], [_camera_answer()]], ids=["offer", "completed"])
+def test_camera_that_falls_asleep_instead_of_replying_ends_the_wait(
+    monkeypatch, answers
+):
+    # Seen on a camera reopened 15 s after its last view: 10 s lost per attempt.
+    sig, attempt = _negotiate(monkeypatch, *answers, status_push("dormancy"))
+    with pytest.raises(RuntimeError, match="fell asleep"):
+        attempt()
+    assert sig.sock.waited == 2
+    assert sig.sock.gettimeout() == 10.0
+
+
 def _connect_to_a_silent_camera(monkeypatch, push):
     """Run an attempt to a camera that answers, then never sends a packet.
 
@@ -347,7 +383,7 @@ def test_dormancy_push_while_connecting_ends_the_attempt_before_the_ice_deadline
     monkeypatch,
 ):
     # Dormancy follows the previous logout by 1.3-4.7 s, so the push can also
-    # land after the trickle wait, while the camera stays silent.  The
+    # land after the negotiation, while the camera stays silent.  The
     # session keepalives read msgsvr about once a second: the attempt must
     # end on the push instead of waiting out the 30 s ICE deadline.
     attempt = _connect_to_a_silent_camera(monkeypatch, status_push("dormancy"))
