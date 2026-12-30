@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Recognise a pressed doorbell button. `CloudEdgeMqttListener` reports it with the event name `Doorbell` (`cloudedge.mqtt.DOORBELL_EVENT`), and every event has the number of its message in `extra["msgid"]`. The numbers come from the official app; nobody has tried them on a real doorbell yet.
+- Tell when the account logs in elsewhere, for example in the phone app, which ends the library's session. The event name is `Login elsewhere` (`cloudedge.mqtt.LOGIN_ELSEWHERE_EVENT`), without a device.
 - Start live view more reliably. When a request to the relay server or its answer gets lost, the library asks again after half a second. A single lost packet used to end the attempt.
 - Give parameters 197 and 122 the names of the official app: `RGB_LIGHT_SWITCH` and `ONVIF_PASSWORD`. The earlier names `ABNORMAL_NOISE_DETECTION` and `ONVIF_PORT` still work.
 - Hide keys and passwords in `cloudedge info` and in the debug log. `SECRET_PARAMETER_CODES` lists the parameters that hold them.

@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from cloudedge.mqtt import DOORBELL_EVENT, CloudEdgeMqttListener
+from cloudedge.mqtt import DOORBELL_EVENT, LOGIN_ELSEWHERE_EVENT, CloudEdgeMqttListener
 
 
 class _MqttConfigClient:
@@ -216,6 +216,15 @@ def test_a_pressed_doorbell_button_is_not_a_motion(wrap):
     (device, name, _, motion, extra), (_, alarm_name, _, _, alarm_extra) = events
     assert (device, name, motion, extra["msgid"]) == ("7", DOORBELL_EVENT, False, "111")
     assert (alarm_name, alarm_extra["msgid"]) != (DOORBELL_EVENT, "111")
+
+
+def test_a_login_elsewhere_is_recognised():
+    events = []
+    listener = CloudEdgeMqttListener(
+        _MqttConfigClient(), on_event=lambda *args: events.append(args)
+    )
+    listener._dispatch(json.dumps({"msgid": 104, "t": 1767000000000}).encode())
+    assert events == [("", LOGIN_ELSEWHERE_EVENT, -1, False, {"msgid": "104"})]
 
 
 def test_mqtt_debug_logs_omit_signed_snapshot_urls(caplog):

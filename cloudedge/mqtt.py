@@ -63,6 +63,9 @@ MOTION_ALARM_TYPES: frozenset[int] = frozenset({1, 2, 11, 20})
 # its type; a pressed doorbell button has only one of these numbers.
 DOORBELL_MESSAGE_IDS: frozenset[str] = frozenset({"111", "134", "201"})
 DOORBELL_EVENT = "Doorbell"
+# Another client logged in with the same account, which ends this session.
+LOGIN_ELSEWHERE_MESSAGE_ID = "104"
+LOGIN_ELSEWHERE_EVENT = "Login elsewhere"
 
 OnEventCallback = Callable[[str, str, int, bool], None]
 """Signature: (device_id, event_name, event_type_int, is_motion) -> None"""
@@ -72,7 +75,9 @@ OnEventCallbackEx = Callable[[str, str, int, bool, dict], None]
 
 ``extra`` contains optional fields from the payload such as
 ``url``, ``alert``, ``deviceName``, ``licenseID``, ``msgDate``, ``msgid``.
-A pressed doorbell button arrives with the event name :data:`DOORBELL_EVENT`.
+A pressed doorbell button arrives with the event name :data:`DOORBELL_EVENT`,
+a login of the same account elsewhere with :data:`LOGIN_ELSEWHERE_EVENT` and an
+empty ``device_id``.
 """
 
 
@@ -341,6 +346,8 @@ class CloudEdgeMqttListener:
         is_motion = evt_int in MOTION_ALARM_TYPES
         if str(message_id) in DOORBELL_MESSAGE_IDS:
             evt_name, is_motion = DOORBELL_EVENT, False
+        elif str(message_id) == LOGIN_ELSEWHERE_MESSAGE_ID:
+            evt_name = LOGIN_ELSEWHERE_EVENT
 
         extra: dict = {}
         if message_id is not None:
