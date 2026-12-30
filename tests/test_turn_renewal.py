@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import socket
 import struct
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -99,7 +100,7 @@ class FakeTurnSocket:
         return self.timeout
 
     def setblocking(self, flag):
-        return None
+        self.timeout = None if flag else 0
 
     def setsockopt(self, *args):
         return None
@@ -108,15 +109,14 @@ class FakeTurnSocket:
         self._server.record(data, control=(self is self._server.control))
 
     def recvfrom(self, bufsize):
-        if self is not self._server.control:
-            raise socket.timeout("peer-media socket has no scripted traffic")
-        if self._server.muted:
-            # TURN/WAN outage: the wait runs to the socket timeout.
-            self._server.clock.advance(self.timeout)
-            raise socket.timeout("TURN server unreachable")
-        response = self._server.respond()
+        # Muted: TURN/WAN outage. The peer-media socket has no scripted traffic.
+        response = None
+        if self is self._server.control and not self._server.muted:
+            response = self._server.respond()
         if response is None:
-            raise socket.timeout("no scripted response")
+            # The wait runs to the socket timeout.
+            self._server.clock.advance(self.timeout)
+            raise socket.timeout("nothing arrived")
         return response, (self._server.server_ip, 9100)
 
     def close(self):
@@ -265,6 +265,8 @@ def turn_env(monkeypatch):
     monkeypatch.setattr(
         "cloudedge.p2p.turn_client.socket.socket", server.socket_factory
     )
+    # Whole sessions wait on the simulated clock as well.
+    monkeypatch.setattr(p2p_streamer, "TurnClient", partial(TurnClient, clock=clock))
     return SimpleNamespace(clock=clock, server=server)
 
 
@@ -1010,6 +1012,47 @@ def test_peer_stun_binding_times_out_during_ongoing_camera_traffic(
         assert not turn.peer_stun_binding()
         assert clock() - start == 5.0
         assert peer.gettimeout() == previous_timeout
+    finally:
+        turn.close()
+
+
+def test_a_lost_stun_request_is_sent_again(turn_env, monkeypatch):
+    turn = _connected_turn(turn_env.clock)
+    try:
+        # The relay's answer to a permission: the first request gets lost.
+        turn_env.server.muted = True
+        record, sent = turn_env.server.record, []
+
+        def lose_the_first(data, control):
+            sent.append(data)
+            turn_env.server.muted = len(sent) < 2
+            if not turn_env.server.muted:
+                record(data, control)
+
+        monkeypatch.setattr(turn_env.server, "record", lose_the_first)
+        start = turn_env.clock()
+        assert turn.create_permission("203.0.113.7")
+        assert turn_env.clock() - start == 0.5
+        assert sent == [sent[0]] * 2
+
+        # The public address of the media socket, asked the same way.
+        peer, requests = turn.peer_sock, []
+        monkeypatch.setattr(peer, "sendto", lambda data, addr: requests.append(data))
+
+        def answer_the_second(size):
+            if len(requests) < 2:
+                turn_env.clock.advance(peer.gettimeout())
+                raise socket.timeout()
+            address = _encode_attr(
+                turn_client.ATTR_XOR_MAPPED_ADDRESS,
+                _encode_xor_address("198.51.100.7", 41001),
+            )
+            reply = _build_stun(0x0101, address, requests[1][8:20])[0]
+            return reply, (turn.server_ip, turn.server_port)
+
+        monkeypatch.setattr(peer, "recvfrom", answer_the_second)
+        assert turn.peer_stun_binding()
+        assert requests == [requests[0]] * 2
     finally:
         turn.close()
 

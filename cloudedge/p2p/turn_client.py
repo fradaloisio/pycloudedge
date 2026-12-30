@@ -90,6 +90,9 @@ _MAX_PENDING_RELAY_BYTES = 4 * 1024 * 1024
 # the byte cap.
 _MAX_PENDING_RELAY_DATAGRAMS = 4096
 _PEER_STUN_TIMEOUT = 5.0
+# UDP can lose a request or its reply: repeat the request this often until the
+# reply arrives. The same transaction ID tells the server that it is a repeat.
+_STUN_RESEND_INTERVAL = 0.5
 
 
 class TurnError(RuntimeError):
@@ -377,7 +380,7 @@ class TurnClient:
             self.sock.setblocking(True)
             self.sock.settimeout(5.0)
         if drained:
-            print(f"[TURN] Drained {drained} buffered packets")
+            _LOGGER.debug("Drained %d buffered TURN packets", drained)
 
     def _stun_request(self, msg_type, extra_attrs=b"", auth=True):
         """Run a STUN/TURN request, renewing a nonce the server rotated.
@@ -432,8 +435,9 @@ class TurnClient:
         expected_error = msg_type | 0x0110
 
         # Bound the entire transaction, including continuous media traffic.
-        deadline = self._clock() + 3.0
-        while self._clock() < deadline:
+        now = self._clock()
+        deadline, resend_at = now + 3.0, now + _STUN_RESEND_INTERVAL
+        while (now := self._clock()) < deadline:
             # Back off control I/O before it monopolizes the relay receive
             # buffer. Every datagram already consumed remains deliverable;
             # unread packets stay on the socket for the media owner.
@@ -442,13 +446,15 @@ class TurnClient:
                 or len(self._pending_datagrams) >= _MAX_PENDING_RELAY_DATAGRAMS
             ):
                 return None
+            if now >= resend_at:
+                self._send(msg)
+                resend_at = now + _STUN_RESEND_INTERVAL
             try:
-                remaining = deadline - self._clock()
-                if remaining <= 0:
-                    return None
-                resp_data, addr = self._recv_datagram(timeout=remaining)
+                resp_data, addr = self._recv_datagram(
+                    timeout=min(deadline, resend_at) - now
+                )
             except socket.timeout:
-                return None
+                continue
             if (addr[0], addr[1]) != (self.server_ip, self.server_port):
                 # Only the TURN server talks on this socket: neither a
                 # response nor relayed media can come from anywhere else.
@@ -495,14 +501,21 @@ class TurnClient:
         server = (self.server_ip, self.server_port)
         self.peer_sock.sendto(request, server)
 
-        deadline = self._clock() + _PEER_STUN_TIMEOUT
+        now = self._clock()
+        deadline, resend_at = now + _PEER_STUN_TIMEOUT, now + _STUN_RESEND_INTERVAL
         previous_timeout = self.peer_sock.gettimeout()
         skipped = 0
         first_source = None
         try:
-            while (remaining := deadline - self._clock()) > 0:
-                self.peer_sock.settimeout(remaining)
-                raw, addr = self.peer_sock.recvfrom(65536)
+            while (now := self._clock()) < deadline:
+                if now >= resend_at:
+                    self.peer_sock.sendto(request, server)
+                    resend_at = now + _STUN_RESEND_INTERVAL
+                self.peer_sock.settimeout(min(deadline, resend_at) - now)
+                try:
+                    raw, addr = self.peer_sock.recvfrom(65536)
+                except socket.timeout:
+                    continue
                 if addr != server:
                     # A camera woken with this port can send here before the
                     # STUN response. No SDP offer is out yet: none of it is media.
@@ -518,8 +531,6 @@ class TurnClient:
                     break
             else:
                 return False
-        except socket.timeout:
-            return False
         finally:
             self.peer_sock.settimeout(previous_timeout)
             if skipped:
@@ -614,9 +625,9 @@ class TurnClient:
                     f"{code} {reason}"
                 )
             if code:
-                print(f"[TURN] CreatePermission error for {peer_ip}: {code}")
+                _LOGGER.debug("TURN refused the permission for %s: %s", peer_ip, code)
             return False
-        print(f"[TURN] CreatePermission timeout for {peer_ip}")
+        _LOGGER.debug("No TURN reply to the permission for %s", peer_ip)
         return False
 
     def refresh(self, lifetime=DEFAULT_ALLOCATION_LIFETIME):
@@ -645,7 +656,7 @@ class TurnClient:
             raise TurnRenewalRefusedError(
                 f"TURN Refresh refused: {code} {reason}"
             )
-        print(f"[TURN] Refresh timeout")
+        _LOGGER.debug("No TURN reply to the allocation refresh")
         return None
 
     def channel_bind(self, peer_ip, peer_port, *, renewal=False):
@@ -694,16 +705,22 @@ class TurnClient:
                 if len(err_attr) >= 4:
                     err_code = err_attr[2] * 100 + err_attr[3]
                     err_reason = err_attr[4:].decode("utf-8", errors="replace")
-                    print(f"[TURN] ChannelBind error for {peer_ip}:{peer_port}: "
-                          f"{err_code} {err_reason} (type=0x{rtype:04X})")
+                    _LOGGER.debug(
+                        "TURN refused the channel for %s:%s: %s %s (type=0x%04X)",
+                        peer_ip, peer_port, err_code, err_reason, rtype,
+                    )
                 elif rtype != CHANNEL_BIND_RESPONSE:
-                    print(f"[TURN] ChannelBind unexpected response type=0x{rtype:04X} "
-                          f"for {peer_ip}:{peer_port} (attempt {attempt+1})")
+                    _LOGGER.debug(
+                        "Unexpected TURN reply type=0x%04X to the channel for %s:%s "
+                        "(attempt %d)", rtype, peer_ip, peer_port, attempt + 1,
+                    )
                 if rtype in (CHANNEL_BIND_RESPONSE, 0x0119):
                     break  # Real response (success or error), don't retry
             else:
-                print(f"[TURN] ChannelBind timeout for {peer_ip}:{peer_port} "
-                      f"(attempt {attempt+1})")
+                _LOGGER.debug(
+                    "No TURN reply to the channel for %s:%s (attempt %d)",
+                    peer_ip, peer_port, attempt + 1,
+                )
         return None
 
     def renew_due(self, allocation_refresh_interval=60.0):

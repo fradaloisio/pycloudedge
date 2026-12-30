@@ -392,7 +392,8 @@ def test_turn_transaction_waits_only_for_the_time_left():
     turn.sock = OneStrayDatagram()
 
     assert turn.refresh() is None
-    assert timeouts == pytest.approx([3.0, 2.0])
+    assert now[0] == pytest.approx(103.0)
+    assert max(timeouts) == pytest.approx(0.5)  # then the request is repeated
     assert now[0] - 100.0 == pytest.approx(3.0)
 
 
